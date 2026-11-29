@@ -16,9 +16,9 @@ import org.hibernate.engine.spi.EntityKey;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.springframework.transaction.annotation.Transactional;
 import com.bookstore.spring.dto.AuthorSummary;
-import com.bookstore.spring.dto.SimpleAuthorSummary;
 import java.util.AbstractMap;
 import java.util.stream.Collectors;
+import com.bookstore.spring.dto.FlatAuthorSummary;
 
 @Service
 public class BookstoreService {
@@ -87,8 +87,8 @@ public class BookstoreService {
     }
 
     @Transactional(readOnly = true)
-    public List<SimpleAuthorSummary> fetchAuthorsWithBooksViaQuerySimpleDto() {
-        List<SimpleAuthorSummary> authors = authorRepository.findByViaQuerySimpleDto();
+    public List<FlatAuthorSummary> fetchAuthorsWithBooksViaQueryFlatDto() {
+        List<FlatAuthorSummary> authors = authorRepository.findByViaQueryFlatDto();
 
         System.out.println("\nResult set:");
         authors.forEach(a -> {

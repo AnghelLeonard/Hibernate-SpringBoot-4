@@ -1,7 +1,7 @@
 package com.bookstore.transform.dto;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Component;
@@ -11,7 +11,7 @@ public class AuthorTransformer {
 
     public List<AuthorSummary> transform(List<Object[]> rs) {
 
-        final Map<Long, AuthorSummary> authorsSummaryMap = new HashMap<>();
+        final Map<Long, AuthorSummary> authorsSummaryMap = new LinkedHashMap<>();
 
         for (Object[] o : rs) {
             

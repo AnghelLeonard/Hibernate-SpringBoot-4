@@ -54,11 +54,11 @@ public class BookstoreService {
         return authors;
     }
 
-    @Transactional(readOnly = true)
-    public byte[] fetchAuthorAvatarViaId(long id) {
-
+    @Transactional
+    public void updateAuthorAvatar(long id, byte[] newAvatar) {
         Author author = authorRepository.findById(id).orElseThrow();
-        return author.getAvatar();
+       
+        author.setAvatar(newAvatar);
     }
 
     @Transactional(readOnly = true)

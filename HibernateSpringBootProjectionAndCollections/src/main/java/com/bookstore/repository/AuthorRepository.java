@@ -8,7 +8,7 @@ import com.bookstore.record.dto.FlatRecordAuthorBook;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
 import com.bookstore.spring.dto.AuthorSummary;
-import com.bookstore.spring.dto.SimpleAuthorSummary;
+import com.bookstore.spring.dto.FlatAuthorSummary;
 
 @Repository
 @Transactional(readOnly = true)
@@ -29,7 +29,7 @@ public interface AuthorRepository extends JpaRepository<Author, Long> {
            SELECT a.name AS name, a.genre AS genre, b.title AS title 
            FROM Author a INNER JOIN a.books b
            """)
-    List<SimpleAuthorSummary> findByViaQuerySimpleDto();
+    List<FlatAuthorSummary> findByViaQueryFlatDto();
     
     @Query("""
            SELECT new com.bookstore.record.dto.FlatRecordAuthorBook(a.name, a.genre, b.title)

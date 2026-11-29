@@ -33,9 +33,9 @@ public class MainApplication {
             System.out.println("-----------------------------------------------------------------");
             bookstoreService.fetchAuthorsWithBooksViaJoinFetch();
 
-            System.out.println("\n\nFetch authors with books via query and simple DTO");
+            System.out.println("\n\nFetch authors with books via query and flat DTO");
             System.out.println("-----------------------------------------------------------------");
-            bookstoreService.fetchAuthorsWithBooksViaQuerySimpleDto();
+            bookstoreService.fetchAuthorsWithBooksViaQueryFlatDto();
             
             System.out.println("\n\nFetch authors with books via query and record DTO");
             System.out.println("-----------------------------------------------------------------");

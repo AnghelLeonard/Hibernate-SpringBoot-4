@@ -26,6 +26,7 @@ public interface AuthorRepository extends JpaRepository<Author, Long>,
     
     @EntityGraph(attributePaths = {"books"}, 
             type = EntityGraph.EntityGraphType.FETCH)
+    @Override
     public List<Author> findAll(Specification<Author> spec);  
     
     @EntityGraph(attributePaths = {"books"}, 

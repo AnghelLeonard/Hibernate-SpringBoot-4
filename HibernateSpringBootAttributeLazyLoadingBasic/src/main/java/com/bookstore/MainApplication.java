@@ -3,6 +3,7 @@ package com.bookstore;
 import com.bookstore.dto.AuthorDto;
 import com.bookstore.entity.Author;
 import com.bookstore.service.BookstoreService;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
@@ -33,9 +34,10 @@ public class MainApplication {
             List<Author> authorsOld40 = bookstoreService.fetchAuthorsByAgeGreaterThanEqual(40);
             System.out.println(authorsOld40);
 
-            System.out.println("\nFetch the avatar of author with id 1  ...");
-            byte[] authorAvatar = bookstoreService.fetchAuthorAvatarViaId(1L);
-            System.out.println(authorAvatar.length + " bytes");
+            System.out.println("\nUpdate the avatar of author with id 1  ...");
+            byte[] newAvatar = "fake-image-bytes".getBytes(StandardCharsets.UTF_8);
+            bookstoreService.updateAuthorAvatar(1L, newAvatar);
+            System.out.println(newAvatar.length + " bytes");
 
             System.out.println("\nN+1 (avoid this)  ...");
             List<Author> authorsDetails = bookstoreService.fetchAuthorsDetailsByAgeGreaterThanEqual(40);

@@ -6,7 +6,7 @@ import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.bookstore.spring.dto.AuthorSummary;
-import com.bookstore.spring.dto.SimpleAuthorSummary;
+import com.bookstore.spring.dto.FlatAuthorSummary;
 
 @RestController
 public class BookstoreController {
@@ -33,8 +33,8 @@ public class BookstoreController {
     }
 
     @GetMapping("/authorsAndbooks/4")
-    public List<SimpleAuthorSummary> fetchAuthorsWithBooksViaQuerySimpleDto() {
-        return bookstoreService.fetchAuthorsWithBooksViaQuerySimpleDto();
+    public List<FlatAuthorSummary> fetchAuthorsWithBooksViaQueryFlatDto() {
+        return bookstoreService.fetchAuthorsWithBooksViaQueryFlatDto();
     }
     
     @GetMapping("/authorsAndbooks/5")

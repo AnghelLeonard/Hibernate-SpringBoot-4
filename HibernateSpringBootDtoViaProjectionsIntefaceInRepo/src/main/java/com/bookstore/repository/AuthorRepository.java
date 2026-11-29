@@ -14,7 +14,7 @@ public interface AuthorRepository extends JpaRepository<Author, Long> {
     List<AuthorNameAge> findFirst2ByGenreOrderByName(String genre);
     List<AuthorNameAge> findByGenreOrderByName(String genre, Limit limit);       
 
-    public static interface AuthorNameAge {
+    public interface AuthorNameAge {
 
         String getName();
 

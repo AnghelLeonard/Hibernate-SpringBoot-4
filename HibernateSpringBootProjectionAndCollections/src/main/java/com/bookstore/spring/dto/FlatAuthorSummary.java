@@ -1,6 +1,6 @@
 package com.bookstore.spring.dto;
 
-public interface SimpleAuthorSummary {
+public interface FlatAuthorSummary {
 
     public String getName();  // of author
     public String getGenre(); // of author

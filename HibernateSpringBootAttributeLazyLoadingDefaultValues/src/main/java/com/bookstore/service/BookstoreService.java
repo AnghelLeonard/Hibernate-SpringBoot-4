@@ -53,7 +53,7 @@ public class BookstoreService {
         if (author.getAge() < 40) {
             author.getAvatar();
         } else {
-            author.setAvatar(null);
+            author.setAvatar(null); // this is risky (read in the book)
         }
 
         return author;
