@@ -115,3 +115,113 @@ The first chapter of this book covered the best practices for writing efficient 
 * Unidirectional/bidirectional `@ManyToMany` with `Set` and the alternative (relying on two bidirectional `@OneToMany` associations) are efficient
 * Unidirectional/bidirectional `@ManyToMany` with `@OrderColumn` is less efficient
 * Unidirectional/bidirectional `@ManyToMany` with `List` is quite inefficient
+
+# Appendix C: Five SQL Performance Tips That Will Save Your Day
+
+## 1. Using SQL Functions in the WHERE Clause
+
+It’s well known that database indexes are meant to increase the performance of SQL queries. An index can turn a slow SQL into a fast SQL and influence the choice of the execution plan.
+
+In order to be used by the database, the existence of an index is necessary, **but it is not sufficient**. In other words, an index is used or ignored depending on how you write the SQL.
+
+For example, consider an index on a table column (e.g., `address`) to which you apply a SQL function in the `WHERE` clause. In such a case, **the index will not be used!** The index cannot be used because the database can’t find the corresponding index on `function_name(address)`. The index is only on that column.
+
+One potential solution is to create an index on `function_name(address)`. This is known as a **function-based index** (see **Figure C-1**):
+
+```sql
+CREATE INDEX addridx ON address (TRIM(addr));
+```
+
+Or, if function-based indexes are not supported by your database engine:
+
+```sql
+ALTER TABLE address ADD trim_addr AS TRIM(addr);
+CREATE INDEX addridx ON address (trim_addr);
+```
+
+![Figure C-1. Function-based index](images/figure-c-1-function-based-index.png)
+*Figure C-1. Function-based index*
+
+---
+
+## 2. The Index Column Order Matters
+
+A database index can span a single column or multiple columns—the latter is known as a **concatenated (or composite) index**. Column order inside a concatenated index has a major impact on whether the optimizer can use it effectively (**the leftmost prefix rule**).
+
+The performance of your SQL statements may be adversely affected if you don’t take into account the fact that the concatenated index column order has a major impact on index usability.
+
+**Figure C-2** depicts the usability of a concatenated index created on two columns (`type, engine`). Notice how the concatenated index column order affects the second query:
+
+```sql
+SELECT id, type, engine FROM car WHERE engine = 'V8';
+```
+
+![Figure C-2. Concatenated index](images/figure-c-2-concatenated-index.png)
+*Figure C-2. Concatenated index*
+
+---
+
+## 3. Primary Key vs. Unique Key
+
+Both primary keys and unique keys enforce uniqueness, but they serve different roles and behave differently across database engines:
+
+| Attribute | Primary Key | Unique Key |
+| :--- | :--- | :--- |
+| **Purpose** | Serves as the canonical identifier for each row in a table. | Enforces uniqueness on alternate columns (e.g., email address or national ID). |
+| **Nullability** | Implicitly enforces `NOT NULL`. | Allows `NULL` values (multiple `NULL`s in PostgreSQL, MySQL, and Oracle; at most one `NULL` by default in SQL Server). |
+| **Quantity per Table** | Only **one** primary key per table. | Multiple unique keys can be defined per table. |
+| **Index Type** | Creates a **clustered index** by default in SQL Server and MySQL (InnoDB); non-clustered B-tree in PostgreSQL and Oracle. | Creates a **non-clustered index** by default across SQL Server, MySQL (InnoDB), PostgreSQL, and Oracle. |
+| **Composite Keys** | Can span single or multiple columns: `PRIMARY KEY (a, b)`. | Can span single or multiple columns: `UNIQUE (a, b)`. |
+| **Mutability** | Should be treated as immutable in application design (especially in JPA/Hibernate, where modifying `@Id` is unsupported). | Safer to modify or drop as business rules evolve. |
+| **Under the Hood** | Enforced via an underlying unique index + `NOT NULL` constraint. | Enforced automatically by creating an underlying unique index. |
+
+> **Performance Tip:** Commonly, unique indexes come into play when performance is involved. For example, if the database knows that, for a condition of type `WHERE a = ?1`, there will be only one suitable record, it will prepare an optimized execution plan.
+
+---
+
+## 4. LIKE vs. Equals (=)
+
+There is a debate about using the `LIKE` operator versus equals (`=`).
+
+The `LIKE` operator is useful for flexible string matching, whereas equals (`=`) is useful when you don’t need wildcards. The positions of wildcards in `LIKE` expressions can have a significant impact on choosing the execution plan and on the index range that needs to be scanned.
+
+As a rule of thumb, you should **put wildcards as late as possible** in the pattern matching and **try to avoid wildcards on the first position**. Leading wildcards can trigger a full table/index scan and cause a major performance penalty.
+
+Think of `LIKE` performance and `LIKE` vs. equals (`=`) in terms of **SARGability**, not in terms of comparing the operators. `LIKE` operator usage is strongly related to index utilization:
+- If there is an index and the search string starts with a wildcard (e.g., `LIKE '%abc'`) or there is no index to sustain SARGable expressions, the query will read every row in the table (**full table scan**). In this case, `LIKE` and `=` will likely perform the same.
+- If the `LIKE` operator starts to represent a significant performance penalty, consider **full-text indexing** or full-text search tools (e.g., Hibernate Search, Lucene, Solr), which provide more advanced operators than `LIKE`.
+
+In **Figure C-3**, you can see the usage of `LIKE` to search for a `"maryland"` string:
+
+![Figure C-3. Placing the % wildcard in the LIKE operator](images/figure-c-3-like-wildcard.png)
+*Figure C-3. Placing the % wildcard in the LIKE operator*
+
+### Rules of Thumb
+- Place wildcards as late as possible and never on the first position.
+- Try to provide a "consistent" access predicate.
+
+---
+
+## 5. UNION vs. UNION ALL and JOIN Flavors
+
+### `UNION` vs. `UNION ALL`
+- **`UNION` removes duplicate rows** from the combined result set, whereas **`UNION ALL` keeps all rows as-is**.
+- Whenever you know the combined records are already unique (or duplicates are acceptable), **use `UNION ALL` instead of `UNION`**.
+- `UNION` is typically much slower and uses more CPU and memory because the database must deduplicate the results (via hashing or sorting). However, if there are massive numbers of duplicates and network bandwidth is a bottleneck, deduplicating on the database with `UNION` can occasionally be faster than transferring duplicate rows over the network.
+- **Neither `UNION` nor `UNION ALL` guarantees sorted output**—even if a `UNION` plan happens to use a sort for deduplication, modern optimizers often use hash-based deduplication instead. Always add an explicit `ORDER BY` if you need deterministic ordering.
+
+### `UNION (ALL)` vs. `JOIN`
+- `UNION (ALL)` and `JOIN` serve fundamentally different purposes: **`UNION (ALL)` stacks rows vertically** from multiple `SELECT` statements, while **`JOIN` combines columns horizontally** across related tables.
+- When a query can be written using either approach (for example, replacing complex `OR` conditions with `UNION ALL`), inspect the execution plan (`EXPLAIN`) and benchmark both. Keep in mind that `UNION` (distinct) is a **blocking operator** due to deduplication, whereas `UNION ALL` streams rows directly—and `JOIN` performance depends heavily on whether the optimizer chooses a streaming Nested Loops join or a blocking Hash/Merge join.
+
+A famous and very inspired representation of how `JOIN` and `UNION` work is shown in **Figure C-4** (originally from [Essential SQL](https://www.essentialsql.com/what-is-the-difference-between-a-join-and-a-union/)):
+
+![Figure C-4. UNION vs. JOIN](images/figure-c-4-union-vs-join.png)
+*Figure C-4. UNION vs. JOIN*
+
+---
+
+## Further Reading
+- [What is the Difference Between a Join and a Union? — Essential SQL](https://www.essentialsql.com/what-is-the-difference-between-a-join-and-a-union/)
+- [10 SQL Tricks That You Didn't Think Were Possible — jOOQ Blog](https://blog.jooq.org/2016/04/25/10-sql-tricks-that-you-didnt-think-were-possible/)
+
