@@ -358,3 +358,108 @@ This anomaly affects `Read Committed` isolation level and can be avoided by sett
 In the presence of MVCC, a concurrent transaction (Transaction B) can perform changes to a record already fetched by a previous transaction (Transaction A). When the previous transaction (Transaction A) attempts to commit its change, the database compares the current value of the record version (which was modified by the concurrent transaction commit (Transaction B)) to the version that it is pushed via Transaction A. If there is a mismatch (which means Transaction A has stale data), then Transaction A is rolled back by the application. When a record is modified, Hibernate can automatically attach the record version to the corresponding SQL via the application-level Optimistic Locking mechanism.
 
 With long conversations that span over several (HTTP) requests, besides the application-level Optimistic Locking mechanism, you have to keep the old entity snapshots via Extended Persistence Context or, the recommended way, via detached entities (in web applications, they can be stored in the HTTP session).
+
+# Appendix E: Spring Transaction Isolation Level
+
+Transaction isolation level is directly related to transaction **ACID** properties. As a developer, you can control how the changes to data in a transaction affect concurrent transactions by setting the transaction isolation level to one of its possible values. Moreover, each transaction isolation level closes the gate to a range of phenomena.
+
+This setting can be accomplished via the `@Transactional` annotation's `isolation` element:
+
+```java
+@Transactional(isolation = Isolation.READ_UNCOMMITTED)
+```
+
+---
+
+## 1. `READ_UNCOMMITTED`
+
+```java
+@Transactional(isolation = Isolation.READ_UNCOMMITTED)
+```
+
+| Isolation Level | MySQL | PostgreSQL | SQL Server | Oracle |
+| :--- | :--- | :--- | :--- | :--- |
+| **`READ_UNCOMMITTED`** | Prevents only dirty writes | Not supported | Prevents only dirty writes | Not supported |
+
+The `READ_UNCOMMITTED` isolation level is the most relaxed isolation level. It states that a transaction can read data that is not committed yet. **Figure E-1** depicts a possible scenario in this context (notice the *dirty read* phenomena).
+
+![Figure E-1: Read uncommitted](images/figure-e-1.png)
+*Figure E-1. Read uncommitted*
+
+* **Step 1:** John and Mary select the price of the Maserati in their own transactions.
+* **Step 2:** John updates the price from `$65,000` to `$85,000`.
+* **Step 3:** Mary selects the price again as `$85,000` (this is caused by Read Uncommitted).
+* **Step 4:** John commits his transaction, but an error occurs and the transaction rolls back. Therefore, the Maserati’s price is reset to its initial value, `$65,000`.
+* **Step 5:** Mary selects the price again as `$65,000`, but she already made some important decisions based on the `$85,000` price that she saw earlier.
+
+---
+
+## 2. `READ_COMMITTED`
+
+```java
+@Transactional(isolation = Isolation.READ_COMMITTED)
+```
+
+| Isolation Level | MySQL | PostgreSQL | SQL Server | Oracle |
+| :--- | :--- | :--- | :--- | :--- |
+| **`READ_COMMITTED`** | Prevents only dirty reads and dirty writes | Prevents only dirty reads and dirty writes | Prevents only dirty reads and dirty writes | Prevents only dirty reads and dirty writes |
+
+The `READ_COMMITTED` isolation level states that a transaction cannot read uncommitted data of other concurrent transactions. It’s a common approach to have this isolation level as the default, but note that even if it prevents dirty writes and dirty reads, it still leaves the gate open to many other phenomena. **Figure E-2** depicts a possible scenario in this context (notice the *non-repeatable read* phenomena).
+
+![Figure E-2: Read committed](images/figure-e-2.png)
+*Figure E-2. Read committed*
+
+* **Step 1:** John and Mary select the price of the Maserati in their own transactions.
+* **Step 2:** John updates the price from `$65,000` to `$85,000`.
+* **Step 3:** Mary selects the price again as `$65,000`. Thanks to the `READ_COMMITTED` isolation level, Mary doesn’t see the new price (`$85,000`), since John’s transaction was not committed yet.
+* **Step 4:** John successfully commits his transaction and the price becomes `$85,000`.
+* **Step 5:** Mary selects the price again as `$85,000` (John’s transaction was committed earlier).
+
+---
+
+## 3. `REPEATABLE_READ`
+
+```java
+@Transactional(isolation = Isolation.REPEATABLE_READ)
+```
+
+| Isolation Level | MySQL | PostgreSQL | SQL Server | Oracle |
+| :--- | :--- | :--- | :--- | :--- |
+| **`REPEATABLE_READ`** | Still allows lost updates and write skews | Still allows write skews | Still allows phantom reads | Not supported |
+
+As its name suggests, the `REPEATABLE_READ` isolation level states that a transaction reads the same result across multiple reads. For example, a transaction that reads one record from the database multiple times obtains the same result at each read.
+
+**Figure E-3** depicts a possible scenario in this context (this is specific to MySQL, which doesn’t prevent lost updates but does prevent non-repeatable reads).
+
+![Figure E-3: Repeatable read](images/figure-e-3.png)
+*Figure E-3. Repeatable read*
+
+* **Step 1:** John and Mary select the price of the Maserati in their own transactions.
+* **Step 2:** John updates the price from `$65,000` to `$85,000` (in MySQL, this is allowed).
+* **Step 3:** Mary selects the price again as `$65,000`.
+* **Step 4:** John successfully commits his transaction and the price becomes `$85,000`.
+* **Step 5:** Mary selects the price again as `$65,000` (MySQL prevents non-repeatable reads).
+
+---
+
+## 4. `SERIALIZABLE`
+
+```java
+@Transactional(isolation = Isolation.SERIALIZABLE)
+```
+
+| Isolation Level | MySQL | PostgreSQL | SQL Server | Oracle |
+| :--- | :--- | :--- | :--- | :--- |
+| **`SERIALIZABLE`** | Prevents all phenomena | Prevents all phenomena | Prevents all phenomena (MVCC still allows write skews) | Still allows write skews |
+
+The `SERIALIZABLE` isolation level is very strict, but the trade-off is with performance. It uses locking at all levels, so it’s equivalent to a serial execution. Theoretically speaking, `SERIALIZABLE` should prevent all phenomena, but in practice things are not quite so. The details of implementation are specific to each database and some of them are still prone to several phenomena (see the previous table). **Figure E-4** shows serializable in action.
+
+![Figure E-4: Serializable](images/figure-e-4.png)
+*Figure E-4. Serializable*
+
+* **Step 1:** John selects the price of the Maserati in his transaction.
+* **Step 2:** Mary attempts to select the same record in her transaction, but John’s transaction has locked this data. So, Mary’s transaction is suspended until the lock is released.
+* **Step 3:** John updates the price to `$85,000`.
+* **Step 4:** Mary’s transaction is still suspended.
+* **Step 5:** John’s transaction is successfully committed and the lock is released.
+* **Step 6:** Mary’s transaction is resumed and she reads the price as `$85,000`.
