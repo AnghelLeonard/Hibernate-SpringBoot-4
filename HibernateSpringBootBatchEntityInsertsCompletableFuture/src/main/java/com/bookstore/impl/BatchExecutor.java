@@ -13,7 +13,6 @@ import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StopWatch;
 
@@ -46,9 +45,7 @@ public class BatchExecutor<T> {
 
     public <S extends T> void saveInBatch(List<S> entities)
             throws InterruptedException, ExecutionException {
-
-        txTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-
+        
         final AtomicInteger count = new AtomicInteger();
         CompletableFuture[] futures = entities.stream()
                 .collect(Collectors.groupingBy(c -> count.getAndIncrement() / batchSize))

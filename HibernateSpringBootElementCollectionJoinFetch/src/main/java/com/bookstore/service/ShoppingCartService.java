@@ -2,6 +2,7 @@ package com.bookstore.service;
 
 import com.bookstore.repository.ShoppingCartRepository;
 import com.bookstore.entity.ShoppingCart;
+import java.util.List;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -13,13 +14,13 @@ public class ShoppingCartService {
         this.shoppingCartRepository = shoppingCartRepository;
     }        
         
-    public ShoppingCart allShoppingCart() {
+    public List<ShoppingCart> allShoppingCart() {
         
         return shoppingCartRepository.fetchShoppingCart();
     }
         
-    public ShoppingCart byPriceShoppingCart() {
+    public List<ShoppingCart> byPriceShoppingCart() {
         
-        return shoppingCartRepository.fetchShoppingCartByPrice(40);
+        return shoppingCartRepository.fetchShoppingCartByPrice(49);
     }
 }

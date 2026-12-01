@@ -1,6 +1,6 @@
--- Drop tables
-DROP SCHEMA public CASCADE;
-CREATE SCHEMA public;
+-- Drop schema
+DROP SCHEMA IF EXISTS "public" CASCADE;
+CREATE SCHEMA "public";
 
 -- Create the "lots" table 
 CREATE TABLE "lots" (

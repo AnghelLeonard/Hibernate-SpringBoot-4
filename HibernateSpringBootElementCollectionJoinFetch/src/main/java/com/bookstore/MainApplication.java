@@ -2,6 +2,7 @@ package com.bookstore;
 
 import com.bookstore.service.ShoppingCartService;
 import com.bookstore.entity.ShoppingCart;
+import java.util.List;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -25,12 +26,16 @@ public class MainApplication {
         return args -> {
 
             System.out.println("Fetch shopping cart ...");
-            ShoppingCart sc1 = shoppingCartService.allShoppingCart();
-            System.out.println("\nOwner: " + sc1.getOwner() + " Books: " + sc1.getBooks());
+            List<ShoppingCart> sc1 = shoppingCartService.allShoppingCart();
+            sc1.forEach(cart
+                    -> System.out.println("\nOwner: " + cart.getOwner() + " Books: " + cart.getBooks())
+            );
 
             System.out.println("\nFetch shopping cart by price ...");
-            ShoppingCart sc2 = shoppingCartService.byPriceShoppingCart();
-            System.out.println("\nOwner: " + sc2.getOwner() + " Books: " + sc2.getBooks());
+            List<ShoppingCart> sc2 = shoppingCartService.byPriceShoppingCart();
+            sc2.forEach(cart
+                    -> System.out.println("\nOwner: " + cart.getOwner() + " Books: " + cart.getBooks())
+            );
         };
     }
 }
