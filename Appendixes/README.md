@@ -225,3 +225,136 @@ A famous and very inspired representation of how `JOIN` and `UNION` work is show
 - [What is the Difference Between a Join and a Union? — Essential SQL](https://www.essentialsql.com/what-is-the-difference-between-a-join-and-a-union/)
 - [10 SQL Tricks That You Didn't Think Were Possible — jOOQ Blog](https://blog.jooq.org/2016/04/25/10-sql-tricks-that-you-didnt-think-were-possible/)
 
+# Appendix D: SQL Phenomena
+
+The SQL phenomena (or anomalies) are:
+* Dirty reads
+* Non-repeatable reads
+* Phantom reads
+* Dirty writes
+* Read skews
+* Write skews
+* Lost updates
+
+As their names suggest, these phenomena represent a set of data integrity anomalies that may occur when a developer tries to squeeze performance from transaction concurrency by relaxing the `SERIALIZABLE` isolation level in favor of another transaction isolation level. 
+
+There is always a trade-off between choosing the transaction isolation level and the performance of transaction concurrency.
+
+---
+
+## Dirty Writes
+
+A **dirty write** is a lost update. In a dirty write case, a transaction overwrites another concurrent transaction, which means that both transactions are allowed to affect the same row at the same moment. Figure D-1 depicts a scenario that folds in under the dirty write umbrella.
+
+![Figure D-1. Dirty write](./images/figure-d-1.png)
+*Figure D-1. Dirty write*
+
+1. **Step 1:** John tries to pay Mary’s bills. First, his transaction triggers a `SELECT` to query the amount owed. Mary tries to pay these bills at the same time. Therefore, she triggers the exact same query and gets the same result as John ($345).
+2. **Step 2:** John’s transaction attempts to pay the entire amount owed. Consequently, the amount to pay is updated to $0.
+3. **Step 3:** Mary’s transaction is not aware of this update, and it attempts and succeeds to pay half of the amount owed (her transaction commits). The triggered `UPDATE` sets the amount to pay to $173.
+4. **Step 4:** Unfortunately, John’s transaction doesn’t manage to commit and it must be rolled back. Therefore, the amount to pay is restored to $345. This means that Mary has just lost $172.
+
+> **Note:** Making business decisions in such a context is very risky. The good news is that, by default, all database systems prevent dirty writes (even at the `Read Uncommitted` isolation level).
+
+---
+
+## Dirty Reads
+
+A **dirty read** is commonly associated with the `Read Uncommitted` isolation level. In a dirty read case, a transaction reads the uncommitted modifications of another concurrent transaction that rolls back in the end. Figure D-2 depicts a scenario that folds in under the dirty read umbrella.
+
+![Figure D-2. Dirty read](./images/figure-d-2.png)
+*Figure D-2. Dirty read*
+
+1. **Step 1:** John tries to pay Mary for her job. His transaction triggers an `UPDATE` that sets the paycheck amount to $5,000.
+2. **Step 2:** Later, Mary is using her computer to query her paycheck and notices that John has transferred the money. Mary’s transaction is committed.
+3. **Step 3:** Mary decides to go to an ATM to withdraw the money.
+4. **Step 4:** Meanwhile, John’s transaction is enriched with more queries.
+5. **Step 5:** John’s transaction fails and is rolled back. Therefore, Mary’s paycheck amount is restored to $0.
+6. **Step 6:** Finally, Mary reaches the ATM and attempts to withdraw her paycheck. Unfortunately, this is not possible since the ATM reveals a paycheck of $0.
+
+As you can see in Figure D-2, making business decisions based on uncommitted values can be very frustrating and can affect data integrity. As a quick solution, you can simply use a higher isolation level. As a rule of thumb, always check the default isolation level of your database system. Most probably, the default will not be `Read Uncommitted`, but check it anyway since you must be aware of it.
+
+---
+
+## Non-Repeatable Reads
+
+A **non-repeatable read** is commonly associated with the `Read Committed` isolation level. A transaction reads some record while a concurrent transaction writes to the same record (a field or column) and commits. Later, the first transaction reads that same record again and gets a different value (the value that reflects the second transaction’s changes). Figure D-3 depicts a possible scenario in this context.
+
+![Figure D-3. Non-repeatable reads](./images/figure-d-3.png)
+*Figure D-3. Non-repeatable reads*
+
+1. **Step 1:** John’s transaction triggers a `SELECT` and fetches the amount of $65,000. At the same time, Mary’s transaction does exactly the same thing.
+2. **Step 2:** John’s transaction updates the price from $65,000 to $85,000.
+3. **Step 3:** Mary’s transaction reads the price again. The value is still $65,000 (therefore, a dirty read is prevented).
+4. **Step 4:** John’s transaction commits.
+5. **Step 5:** Mary’s transaction reads the price again. This time, she gets a price of $85,000. The price was updated due to John’s transaction. This is a non-repeatable read.
+
+Non-repeatable reads become problematic when the current transaction (e.g., Mary’s transaction) makes a business decision based on the first read value. One solution is to set the isolation level as `Repeatable Read` or `Serializable` (both of them prevent this anomaly by default). Or, you can keep `Read Committed`, but acquire shared locks via `SELECT FOR SHARE` in an explicit way. Moreover, databases that use **MVCC (Multi-Version Concurrency Control)**, which is most of them, prevent non-repeatable reads by checking the row version to see if it was modified by a transaction that is concurrent to the current one. If it has been modified, the current transaction can be aborted.
+
+Hibernate guarantees session-level repeatable reads (see Item 21). This means that the fetched entities (via direct fetching or entity queries) are cached in the Persistence Context. Subsequent fetches (via direct fetching or entity queries) of the same entities are done from the Persistence Context. Nevertheless, this will not work for conversations that span over several (HTTP) requests. In such cases, a solution will rely on the Extended Persistence Context or, the recommended way, on detached entities (in web applications, the detached entities can be stored in an HTTP session). You also need an application-level concurrency control strategy such as Optimistic Locking to prevent lost updates (see Item 131).
+
+---
+
+## Phantom Reads
+
+A **phantom read** is commonly associated with the `Repeatable Read` isolation level. A transaction reads a range of records (e.g., based on a condition). Meanwhile, a concurrent transaction inserts a new record in the same range of records and commits (e.g., inserts a new record that passes the same condition). Later, the first transaction reads the same range again and it sees the new record. Figure D-4 depicts a possible scenario in this context.
+
+![Figure D-4. Phantom read](./images/figure-d-4.png)
+*Figure D-4. Phantom read*
+
+1. **Step 1:** John fetches car prices between $50,000 and $60,000. He gets two records.
+2. **Step 2:** Mary inserts a new price of $52,000 (so a new record in the price range used by John). Mary’s transaction commits.
+3. **Step 3:** John fetches the prices between $50,000 and $60,000 again. This time, he gets three records, including the one inserted by Mary. This is called a phantom read.
+
+This anomaly can be prevented via the `SERIALIZABLE` isolation level or via MVCC consistent snapshots.
+
+---
+
+## Read Skews
+
+A **read skew** is an anomaly that involves at least two tables (e.g., `car` and `engine`). A transaction reads from the first table (e.g., reads a record from the `car` table). Further, a concurrent transaction updates the two tables in sync (e.g., updates the car fetched by the first transaction and its corresponding engine). After both tables are updated, the first transaction reads from the second table (e.g., reads the engine corresponding to the car fetched earlier). The first transaction sees an older version of the car record (without being aware of the update) and the latest version of the associated engine. Figure D-5 depicts a possible scenario in this context.
+
+![Figure D-5. Read skew](./images/figure-d-5.png)
+*Figure D-5. Read skew*
+
+1. **Step 1:** John selects the car called Dacia from the `car` table.
+2. **Step 2:** Mary updates in sync the `car` and `engine` tables. Note that Mary’s transaction modified the engine corresponding to the Dacia car from `TCe-D4FT` to `V8`.
+3. **Step 3:** John selects the engine corresponding to the Dacia car, and he gets `V8`. This is a read skew.
+
+You can prevent a read skew by acquiring shared locks on every read or by MVCC implementation of the `Repeatable Read` isolation level (or `Serializable`).
+
+---
+
+## Write Skews
+
+A **write skew** is an anomaly that involves at least two tables (e.g., `car` and `engine`). Both tables should be updated in sync, but a write skew allows two concurrent transactions to break this constraint. Let’s clarify this via the scenario shown in Figure D-6.
+
+![Figure D-6. Write skew](./images/figure-d-6.png)
+*Figure D-6. Write skew*
+
+1. **Step 1:** John selects the car Dacia and its associated engine, `V8`.
+2. **Step 2:** Mary performs the same queries as John and gets the same results (both of them are aware that Dacia and `V8` are not a compatible configuration and either the name of the car or the engine type is wrong).
+3. **Step 3:** John decides to update the car name from Dacia to BMW.
+4. **Step 4:** Mary decides to update the engine type from `V8` to `TCe-4DFT`. This is a write skew.
+
+You can prevent write skews by acquiring shared locks on every read or by MVCC implementation of the `Repeatable Read` isolation level (or `Serializable`).
+
+---
+
+## Lost Updates
+
+A **lost update** is a popular anomaly that can seriously affect data integrity. A transaction reads a record and uses this information to make business decisions (e.g., decisions that may lead to modification of that record) without being aware that, in the meantime, a concurrent transaction has modified that record and committed. When the first transaction commits, it is totally unaware of the lost update. This causes data integrity issues (e.g., inventory can report a negative quantity). Consider the possible scenario shown in Figure D-7.
+
+![Figure D-7. Lost update](./images/figure-d-7.png)
+*Figure D-7. Lost update*
+
+1. **Step 1:** John and Mary fetch the quantity of notebooks (there are five in stock).
+2. **Step 2:** Mary decides to buy four notebooks. Therefore, the quantity is reduced from 5 to 1.
+3. **Step 3:** John’s transaction is not aware of Mary’s update.
+4. **Step 4:** John decides to buy three notebooks. Therefore, the quantity becomes -2 (by definition, the quantity should be a positive integer).
+
+This anomaly affects `Read Committed` isolation level and can be avoided by setting the `Repeatable Read` or `Serializable` isolation level. For the `Repeatable Read` isolation level without MVCC, the database uses shared locks to reject other transactions’ attempts to modify an already fetched record.
+
+In the presence of MVCC, a concurrent transaction (Transaction B) can perform changes to a record already fetched by a previous transaction (Transaction A). When the previous transaction (Transaction A) attempts to commit its change, the database compares the current value of the record version (which was modified by the concurrent transaction commit (Transaction B)) to the version that it is pushed via Transaction A. If there is a mismatch (which means Transaction A has stale data), then Transaction A is rolled back by the application. When a record is modified, Hibernate can automatically attach the record version to the corresponding SQL via the application-level Optimistic Locking mechanism.
+
+With long conversations that span over several (HTTP) requests, besides the application-level Optimistic Locking mechanism, you have to keep the old entity snapshots via Extended Persistence Context or, the recommended way, via detached entities (in web applications, they can be stored in the HTTP session).
