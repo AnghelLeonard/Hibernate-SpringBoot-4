@@ -139,7 +139,7 @@ ALTER TABLE address ADD trim_addr AS TRIM(addr);
 CREATE INDEX addridx ON address (trim_addr);
 ```
 
-![Figure C-1. Function-based index](images/figure-c-1-function-based-index.png)
+![Figure C-1. Function-based index](images/figure-c-1.png)
 *Figure C-1. Function-based index*
 
 ---
@@ -156,7 +156,7 @@ The performance of your SQL statements may be adversely affected if you don’t 
 SELECT id, type, engine FROM car WHERE engine = 'V8';
 ```
 
-![Figure C-2. Concatenated index](images/figure-c-2-concatenated-index.png)
+![Figure C-2. Concatenated index](images/figure-c-2.png)
 *Figure C-2. Concatenated index*
 
 ---
@@ -193,7 +193,7 @@ Think of `LIKE` performance and `LIKE` vs. equals (`=`) in terms of **SARGabilit
 
 In **Figure C-3**, you can see the usage of `LIKE` to search for a `"maryland"` string:
 
-![Figure C-3. Placing the % wildcard in the LIKE operator](images/figure-c-3-like-wildcard.png)
+![Figure C-3. Placing the % wildcard in the LIKE operator](images/figure-c-3.png)
 *Figure C-3. Placing the % wildcard in the LIKE operator*
 
 ### Rules of Thumb
@@ -216,7 +216,7 @@ In **Figure C-3**, you can see the usage of `LIKE` to search for a `"maryland"` 
 
 A famous and very inspired representation of how `JOIN` and `UNION` work is shown in **Figure C-4** (originally from [Essential SQL](https://www.essentialsql.com/what-is-the-difference-between-a-join-and-a-union/)):
 
-![Figure C-4. UNION vs. JOIN](images/figure-c-4-union-vs-join.png)
+![Figure C-4. UNION vs. JOIN](images/figure-c-4.png)
 *Figure C-4. UNION vs. JOIN*
 
 ---
