@@ -1,116 +1,48 @@
-# 📘 Summary of Item 36: *Fetching DTOs with a Custom Hibernate Transformer*
- 
-**Core idea**  
-When you need to fetch complex DTOs involving parent–child relationships  (e.g., Author → Books) using a native SQL query, Hibernate’s built‑in transformers are not enough. Instead, you must implement a **custom TupleTransformer and ResultListTransformer** to assemble the DTO graph manually.
+# Item 33: How to Fetch DTOs via a Custom Hibernate Transformer
 
----
+## Overview
+When joining parent and child tables (e.g., `Author` and `Book`) in a native SQL query, flat rows contain duplicated parent data. Combining `TupleTransformer` and `ResultListTransformer` lets you deduplicate parents and assemble hierarchical DTO graphs in memory.
 
-### **Problem Context**
-You have two entities
+## Custom Transformer Implementation
+```java
+public class AuthorBookTransformer
+        implements TupleTransformer<AuthorDto>, ResultListTransformer<AuthorDto> {
 
-- **Author**: id, name, genre, age, books  
-- **Book**: id, title, isbn  
-- Relationship: **@OneToMany (lazy), bidirectional**
+    private final Map<Long, AuthorDto> authorsDtoMap = new LinkedHashMap<>();
 
-You want a DTO structure:
+    @Override
+    public AuthorDto transformTuple(Object[] os, String[] aliases) {
+        Long authorId = ((Number) os[0]).longValue();
+        AuthorDto authorDto = authorsDtoMap.computeIfAbsent(authorId, id -> {
+            AuthorDto dto = new AuthorDto();
+            dto.setAuthorId(id);
+            dto.setName((String) os[1]);
+            dto.setAge(((Number) os[2]).intValue());
+            return dto;
+        });
 
-- **AuthorDto**: authorId, name, age, List<BookDto>
-- **BookDto**: bookId, title
+        BookDto bookDto = new BookDto();
+        bookDto.setBookId(((Number) os[3]).longValue());
+        bookDto.setTitle((String) os[4]);
+        authorDto.addBook(bookDto);
 
-A SQL JOIN returns a flattened result set, so you need to rebuild the hierarchical DTO structure manually.
+        return authorDto;
+    }
 
----
-
-## **Why a Custom Transformer Is Needed**
-Hibernate’s built‑in transformers cannot:
-
-- Group rows by author
-- Aggregate multiple books under the same author
-- Build nested DTO lists
-
-Thus, you implement:
-
-- **TupleTransformer** → transforms each row (Object[])  
-- **ResultListTransformer** → transforms the entire result list (e.g., deduplicate authors)
-
----
-
-## **How the Custom Transformer Works**
-
-### **1. transformTuple(Object[] row, String[] aliases)**  
-Executed for each row:
-
-- Extract authorId, name, age  
-- Check if the author already exists in a map  
-- If not, create a new AuthorDto  
-- Create a BookDto from the row  
-- Add the book to the author’s list  
-- Store/update the author in the map  
-- Return the AuthorDto (ignored later by transformList)
-
-### **2. transformList(List list)**  
-Executed once at the end:
-
-- Returns **all unique AuthorDto objects** from the map
-
-This ensures authors are not duplicated even though the SQL JOIN returns multiple rows per author.
-
----
-
-## **DAO Implementation**
-A native SQL query is created:
-
-```sql
-SELECT a.id AS author_id, a.name AS name, a.age AS age,
-       b.id AS book_id, b.title AS title
-FROM author a
-JOIN book b ON a.id = b.author_id
+    @Override
+    public List<AuthorDto> transformList(List<AuthorDto> list) {
+        return new ArrayList<>(authorsDtoMap.values());
+    }
+}
 ```
 
-Hibernate unwraps the query to `NativeQuery`, then applies:
-
-- `.setTupleTransformer(abt)`
-- `.setResultListTransformer(abt)`
-
-The result is a **List<AuthorDto>** with nested books.
-
----
-
-## **REST Endpoint**
-A simple controller exposes:
-
+## Executing the Native Query
+```java
+AuthorBookTransformer transformer = new AuthorBookTransformer();
+List<AuthorDto> authors = entityManager
+    .createNativeQuery("SELECT a.id, a.name, a.age, b.id, b.title FROM author a JOIN book b ON a.id = b.author_id")
+    .unwrap(org.hibernate.query.NativeQuery.class)
+    .setTupleTransformer(transformer)
+    .setResultListTransformer(transformer)
+    .getResultList();
 ```
-GET /authorWithBook
-```
-
-Returning JSON like:
-
-```json
-[
-  {
-    "id": 1,
-    "name": "Mark Janel",
-    "age": 23,
-    "books": [
-      {"id": 3, "title": "The Beatles Anthology"},
-      {"id": 7, "title": "Anthology Of An Year"},
-      {"id": 8, "title": "Anthology From A to Z"},
-      {"id": 9, "title": "Past Anthology"}
-    ]
-  },
-  ...
-]
-```
-
----
-
-## **Key Takeaways**
-- Hibernate’s built‑in transformers cannot build nested DTO structures from JOIN queries.
-- A **custom transformer** is required to:
-  - Group rows by parent entity
-  - Build child DTO lists
-  - Deduplicate parent DTOs
-- Implementing both **TupleTransformer** and **ResultListTransformer** is the modern approach (post‑Hibernate 5.2).
-- This pattern is essential for efficient DTO projections in complex domain models.
-
----
