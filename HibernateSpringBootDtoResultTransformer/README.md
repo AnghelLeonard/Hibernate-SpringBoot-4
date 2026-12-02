@@ -1,97 +1,29 @@
----
+# Item 32: How to Fetch DTOs via Hibernate Transformers
 
-# Summary of Item 35 – *Fetching DTOs via Hibernate Transformers*
+## Overview
+Hibernate's `TupleTransformer` (replacing the deprecated `ResultTransformer` since Hibernate 5.2) transforms each row (`Object[] tuples, String[] aliases`) of a JPQL or native SQL query into any target DTO class or Java record.
 
-### **Purpose**
-Thi item explains how to use **Hibernate result transformers**—specifically **TupleTransformer**—to map query results directly into **DTOs (Data Transfer Objects)** instead of returning entities. This is useful when you want only a subset of fields (e.g., name + age) and want to avoid exposing full entities.
-
----
-
-## **Key Concepts**
-
-### **1. Hibernate Result Transformers**
-- Provide a **custom way to transform query results**.
-- Work with both **JPQL** and **native SQL**.
-- Two main functional interfaces:
-  - **TupleTransformer** – transforms each row (tuple)
-  - **ResultListTransformer** – transforms the entire result list
-
----
-
-## **2. Example Entity**
-The example uses an `Author` entity with fields:
-- `id`
-- `age`
-- `name`
-- `genre`
-
----
-
-## **3. DTO Approaches**
-
-### **A. DTO with Constructor (No Setters) or a Java Record**
+## Mapping to Immutable DTOs / Java Records
 ```java
-public class AuthorDtoNoSetters {
-    private final String name;
-    private final int age;
-}
-
-public record AuthorRecord(String name, int age) {}
-```
-
-**Mapping logic:**
-- Use `setTupleTransformer` to manually instantiate the DTO.
-- Query:
-  ```java
-  SELECT a.name as name, a.age as age FROM Author a
-  ```
-
-### **B. DTO with Setters (No Constructor)**
-```java
-public class AuthorDtoWithSetters {
-    private String name;
-    private int age;
+@Transactional(readOnly = true)
+public List<AuthorRecord> fetchAuthors() {
+    return entityManager
+        .createQuery("SELECT a.name AS name, a.age AS age FROM Author a")
+        .unwrap(org.hibernate.query.Query.class)
+        .setTupleTransformer((tuples, aliases) ->
+            new AuthorRecord((String) tuples[0], (int) tuples[1])
+        )
+        .getResultList();
 }
 ```
 
-**Mapping logic:**
-- Instantiate empty DTO, then call setters inside the transformer.
-
----
-
-## **4. JPQL + TupleTransformer Usage**
-Both examples follow this pattern:
-
+## Mapping to Mutable DTOs (Setters)
 ```java
-entityManager.createQuery("SELECT ...")
-    .unwrap(org.hibernate.query.Query.class)
-    .setTupleTransformer((tuples, aliases) -> {
-        // map tuple to DTO
-    })
-    .getResultList();
+.setTupleTransformer((tuples, aliases) -> {
+    AuthorDtoWithSetters dto = new AuthorDtoWithSetters();
+    dto.setName((String) tuples[0]);
+    dto.setAge((int) tuples[1]);
+    return dto;
+})
 ```
-
----
-
-## **5. Native SQL Support**
-- Same approach works with native queries.
-- Use:
-  ```java
-  createNativeQuery(...)
-      .unwrap(org.hibernate.query.NativeQuery.class)
-  ```
-
----
-
-## **6. SQL Generated**
-Both DTO-fetching methods produce the same SQL:
-```
-SELECT a1_0.name, a1_0.age FROM author a1_0
-```
-
----
-
-## **Core Takeaway**
-Hibernate’s **TupleTransformer** allows you to efficiently fetch **partial data** into **custom DTOs**, avoiding full entity loading and giving you complete control over how query results are mapped.
-
----
+*(Note: For native queries, use `entityManager.createNativeQuery(...)` and unwrap `org.hibernate.query.NativeQuery.class`.)*
