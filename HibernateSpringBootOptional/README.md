@@ -1,79 +1,41 @@
----
+# Item 13: How to Use `Optional` in the Persistence Layer
 
-# 📘 Summary of Item 15: *How to Use Java 8 Optional in the Persistence Layer*
+## Overview
+* `Optional` is designed strictly as a method return type to represent "no result" clearly and avoid `NullPointerException`.
 
-This item explains best practices for using **Java 8 Optional** within the **persistence layer**, especially in the context of JPA/Hibernate entities and repositories. It emphasizes using Optional only for its intended purpose, representing the *possible absence of a value* in a safe, expressive way.
-
-## 🎯 Core Principle
-Java architect **Brian Goetz** defines Optional as a mechanism to represent “no result” without relying on `null`, which often leads to errors. This item applies this principle to persistence design.
-
----
-
-## 🧩 Using Optional in Entities
-
-### ✔️ Recommended
-Use Optional **only in getters** that may return `null`.  
-Examples:
-
-- `Author` entity: `getName()`, `getGenre()`
-- `Book` entity: `getTitle()`, `getIsbn()`, `getAuthor()`
-
-These getters wrap fields using:
+## Best Practices in Entities
+* **Do NOT use `Optional` for:**
+  * Entity fields (`Optional` is not `Serializable`)
+  * Constructor or setter parameters
+  * Getters returning primitive types, collections, or primary keys (`@Id`)
+* **DO use `Optional` for:** Getters of nullable attributes or optional associations.
 
 ```java
-return Optional.ofNullable(field);
+@Entity
+public class Book implements Serializable {
+    private String title;
+    private String isbn;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    private Author author;
+
+    public Optional<String> getTitle() { return Optional.ofNullable(title); }
+    public Optional<String> getIsbn() { return Optional.ofNullable(isbn); }
+    public Optional<Author> getAuthor() { return Optional.ofNullable(author); }
+}
 ```
 
-### ❌ Not Recommended
-Do **not** use Optional for:
-
-- Entity fields (Optional is **not Serializable**)
-- Constructor or setter parameters
-- Getters returning primitives or collections
-- Primary key getters
-
----
-
-## 🗂️ Using Optional in Repositories
-
-### ✔️ Recommended
-Spring Data JPA already supports Optional in methods like:
+## Best Practices in Repositories
+* `Optional` works seamlessly as a return type for derived queries, `@Query` (JPQL), and `@NativeQuery`:
 
 ```java
-findById()
-findOne()
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+    Optional<Author> findByName(String name);
+
+    @Query("SELECT a.genre FROM Author a WHERE a.name = ?1")
+    Optional<String> fetchGenreByName(String name);
+
+    @NativeQuery(value = "SELECT a.genre FROM author a WHERE a.name = ?1")
+    Optional<String> fetchGenreByNameNative(String name);
+}
 ```
-
-You can also define your own Optional-returning queries:
-
-```java
-Optional<Author> findByName(String name);
-Optional<Book> findByTitle(String title);
-```
-
-Optional works with:
-
-- Query Builder
-- JPQL
-- Native SQL
-
-Examples:
-
-```java
-@Query("SELECT a FROM Author a WHERE a.name=?1")
-Optional<Author> fetchByName(String name);
-
-@Query("SELECT a.genre FROM Author a WHERE a.name=?1")
-Optional<String> fetchGenreByName(String name);
-```
-
----
-
-## 🧠 Key Takeaways
-
-- Use Optional **only where it adds clarity**, not everywhere.
-- In entities: Optional belongs in **getters**, not fields or constructors.
-- In repositories: Optional is ideal for representing **possibly empty query results**.
-- Optional works across all query types (JPQL, native, derived queries).
-
----
