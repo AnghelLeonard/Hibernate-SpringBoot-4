@@ -1,13 +1,13 @@
 # Table of Contents
 
 - [Appendix A: (Hibernate) JPA Fundamentals](#appendix-a-hibernate-jpa-fundamentals)
-- Appendix B: Associations Efficiency
-- Appendix C: Five SQL Performance Tips That Will Save Your Day
-- Appendix D: SQL Phenomena
-- Appendix E: Spring Transaction Isolation Level
-- Appendix F: Spring Transaction Propagation
-- Appendix G: Understanding the Flushing Mechanism
-- Appendix H: Second Level Cache in Hibernate 7
+- [Appendix B: Associations Efficiency](#appendix-b-associations-efficiency)
+- [Appendix C: Five SQL Performance Tips That Will Save Your Day](#appendix-c-five-sql-performance-tips-that-will-save-your-day)
+- [Appendix D: SQL Phenomena](#appendix-d-sql-phenomena)
+- [Appendix E: Spring Transaction Isolation Level](#appendix-e-spring-transaction-isolation-level)
+- [Appendix F: Spring Transaction Propagation](#appendix-f-spring-transaction-propagation)
+- [Appendix G: Understanding the Flushing Mechanism](#appendix-g-understanding-the-flushing-mechanism)
+- [Appendix H: Second Level Cache in Hibernate 7](#appendix-h-second-level-cache-in-hibernate-7)
 
 # Appendix A: (Hibernate) JPA Fundamentals
 
