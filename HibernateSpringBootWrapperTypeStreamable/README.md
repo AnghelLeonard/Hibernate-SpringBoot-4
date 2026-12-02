@@ -1,4 +1,4 @@
-# Item 45: How to Use the `Streamable` Utility
+# Item 46: How to Use the `Streamable` Utility
 
 ## Overview
 `org.springframework.data.util.Streamable` is a Spring Data return type alternative to `Iterable`/`List` that offers fluent `filter()`, `map()`, `flatMap()`, and `and()` methods.

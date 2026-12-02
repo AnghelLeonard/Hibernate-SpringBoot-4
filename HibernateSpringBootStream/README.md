@@ -1,4 +1,4 @@
-# Item 44: How to Stream the Result Set
+# Item 45: How to Stream the Result Set
 
 ## Overview
 Spring Data JPA supports returning `java.util.stream.Stream<T>` to process large datasets incrementally without loading all rows into JVM memory at once. Always consume streams inside a `try-with-resources` block within `@Transactional(readOnly = true)`.
