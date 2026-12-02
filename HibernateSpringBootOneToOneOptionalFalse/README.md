@@ -1,106 +1,32 @@
----
+# How to Optimize Bidirectional `@OneToOne` via `optional=false`
 
-# 📘 Summary of Item 11: *Optimizing `@OneToOne` with `@MapsId`*
+## The Problem
+* In a bidirectional `@OneToOne` relationship, the foreign key resides in the child table.
+* By default, `@OneToOne` has `optional = true`. When loading `N` parents, Hibernate ignores `FetchType.LAZY` and fires `N` extra `SELECT` queries against the child table to verify whether each child row exists.
 
-This document explains how to optimize **unidirectional** and **bidirectional** `@OneToOne` JPA associations by using the `@MapsId` annotation. It highlights performance drawbacks of the standard mappings and shows how `@MapsId` solves them.
+## The Solution
+* Set `optional = false` alongside `FetchType.LAZY` on the parent side.
+* This guarantees to Hibernate that every parent has a corresponding child row, allowing it to safely generate an uninitialized lazy proxy without querying the child table.
 
----
+## Best Practice (`@MapsId` + `optional = false`)
+* **Without `@MapsId`:** `optional = false` prevents the `N+1` query on parent fetch, but accessing the child still queries by foreign key (`WHERE author_id = ?`).
+* **With `@MapsId`:** Ensures the lazy proxy's ID matches the child's actual primary key, enabling direct PK lookups and First/Second-Level Cache hits.
+* *(Note: If the child is truly optional in your domain, enable Hibernate Bytecode Enhancement with `enableLazyInitialization = true` instead.)*
 
-## 🔹 1. Regular Unidirectional `@OneToOne`
-
-**Setup:**  
-- `Author` = parent  
-- `Book` = child  
-- Child holds a foreign key (`author_id`)
-
-**Issue:**  
-When fetching a Book by its Author, the parent **does not know the child’s ID**, so Hibernate must run an extra query:
-
-- Even if both entities are in the **Second Level Cache**, Hibernate still hits the database to find the child.
-
-**Result:**  
-Unnecessary queries → performance penalty.
-
----
-
-## 🔹 2. Regular Bidirectional `@OneToOne`
-
-**Setup:**  
-- Parent (`Author`) has `mappedBy` reference to child (`Book`)
-
-**Issue:**  
-Even with `FetchType.LAZY`, fetching the parent triggers **two queries**:
-
-1. Fetch Author  
-2. Fetch Book  
-
-Hibernate must load the child to know whether the parent’s reference should be `null` or a proxy.
-
-**Result:**  
-Extra query even when the child isn’t needed → wasted resources.
-
----
-
-## 🔹 3. Using `@MapsId` to Optimize
-
-`@MapsId` allows the child entity to **share the same primary key** as the parent.  
-This means:
-
-- `Book.id` = `Author.id`
-- No `@GeneratedValue` on the child
-- The foreign key is also the primary key
-
-**Benefits:**
-
-### ✅ Eliminates extra queries  
-The parent now *knows* the child’s ID, so fetching the child can use `findById()` directly.
-
-### ✅ Works perfectly with Second Level Cache  
-If the Book is cached, Hibernate retrieves it **without** a database round trip.
-
-### ✅ No unnecessary child loading  
-Fetching the parent no longer forces Hibernate to load the child.
-
-### ✅ Reduced memory footprint  
-Only one key is stored instead of both a primary key and a foreign key.
-
----
-
-## 🔹 4. Example Behavior with `@MapsId`
-
-When saving a new Book:
+## Example
 
 ```java
-book.setAuthor(author);
-bookRepository.save(book);
+@Entity
+public class Author implements Serializable {
+    ...
+    @OneToOne(
+        mappedBy = "author",
+        fetch = FetchType.LAZY,
+        cascade = CascadeType.ALL,
+        orphanRemoval = true,
+        optional = false
+    )
+    private Book book;
+    ...
+}
 ```
-
-Hibernate inserts:
-
-```
-INSERT INTO book (isbn, title, author_id)
-VALUES (?, ?, ?)
-```
-
-The `author_id` becomes the Book’s primary key.
-
-Fetching the Book becomes trivial:
-
-```java
-bookRepository.findById(author.getId());
-```
-
----
-
-## 🎯 Key Takeaway
-
-`@MapsId` is the **recommended approach** for `@OneToOne` associations because it:
-
-- Removes unnecessary queries  
-- Improves cache efficiency  
-- Avoids forced eager-like behavior  
-- Simplifies the model by sharing primary keys  
-
-It solves the major performance drawbacks of both unidirectional and bidirectional `@OneToOne` mappings.
-
----
