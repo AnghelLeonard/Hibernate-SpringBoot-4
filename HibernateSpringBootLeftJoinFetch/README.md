@@ -1,41 +1,23 @@
-# Summary of Item 41: *How to Fetch All Left Entities*
+# Item 37: How to Left Join Entities
 
-**Core idea:**  
-When you have a **bidirectional lazy `@OneToMany` association** (e.g., `Author` → `Book`), you often want to fetch **all left-side entities** (all Authors) **and** their associated collections (Books) **in a single query** — without losing left-side rows that have no children.
+## Overview
+A standard `JOIN FETCH` translates to an SQL `INNER JOIN`, which excludes parent entities that have no matching child records (e.g., an `Author` with zero books). Use **`LEFT JOIN FETCH`** to load all parents along with any existing lazy associations in a single `SELECT`.
 
-### **Why JOIN FETCH alone is not enough**
-- `JOIN FETCH` becomes an **INNER JOIN**, so it **excludes** left-side entities that have no associated children.
-- Example: Authors with zero books would be missing.
-
-### **Why LEFT JOIN alone is not enough**
-- `LEFT JOIN` keeps all left-side rows, but **does not fetch collections** in the same SELECT when using JPA/Hibernate.
-
-### **The solution: `LEFT JOIN FETCH`**
-This combines the benefits of both:
-- Keeps **all left-side entities** (like `LEFT JOIN`)
-- Fetches **lazy collections** in the same query (like `JOIN FETCH`)
-
-### **Repository examples**
-
-#### **AuthorRepository**
+## Example
 ```java
-@Query("SELECT a FROM Author a LEFT JOIN FETCH a.books")
-List<Author> fetchAuthorWithBooks();
-```
-Generated SQL includes:
-```
-LEFT JOIN book b1_0 ON a1_0.id=b1_0.author_id
-```
+@Repository
+@Transactional(readOnly = true)
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+    // Returns all authors, including those with an empty books collection
+    @Query("SELECT a FROM Author a LEFT JOIN FETCH a.books")
+    List<Author> fetchAuthorWithBooks();
+}
 
-#### **BookRepository**
-```java
-@Query("SELECT b FROM Book b LEFT JOIN FETCH b.author")
-List<Book> fetchBookWithAuthor();
+@Repository
+@Transactional(readOnly = true)
+public interface BookRepository extends JpaRepository<Book, Long> {
+    // Returns all books, including those without an assigned author
+    @Query("SELECT b FROM Book b LEFT JOIN FETCH b.author")
+    List<Book> fetchBookWithAuthor();
+}
 ```
-Also produces a `LEFT OUTER JOIN`.
-
-### **Outcome**
-- You can fetch **all Authors**, including those without Books, **with their collections initialized**.
-- Same applies in reverse for Books → Author.
-
----
