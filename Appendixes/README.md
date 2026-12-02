@@ -793,7 +793,7 @@ Let’s remove `@Transactional(propagation = Propagation.REQUIRED)` from `insert
 
 > **Note:** The suite of examples used in this appendix is available on [GitHub](https://github.com/AnghelLeonard/Hibernate-SpringBoot-4/tree/main/HibernateSpringBootTransactionPropagation).
 
-# Appendix G:  Understanding the Flushing Mechanism
+# Appendix G: Understanding the Flushing Mechanism
 
 Flushing is the mechanism of synchronizing the in-memory persistent state (Persistence Context) with the database. During a transaction’s lifespan, flushing can occur multiple times and can be done manually (via an explicit call of the `EntityManager#flush()` method or the Hibernate-specific `Session#flush()`—use this technique only if it is absolutely necessary) or automatically. Automatic flush is very convenient since you may forget to explicitly call the `flush()` method (especially before the transaction commits). If pending changes have not been flushed and the Persistence Context is cleared or closed, those unflushed changes are discarded. Note, however, that flushing is not the same as committing; flushed changes may still be rolled back if the transaction does not commit successfully.
 
