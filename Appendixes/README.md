@@ -1,3 +1,14 @@
+# Table of Contents
+
+- Appendix A: (Hibernate) JPA Fundamentals
+- Appendix B: Associations Efficiency
+- Appendix C: Five SQL Performance Tips That Will Save Your Day
+- Appendix D: SQL Phenomena
+- Appendix E: Spring Transaction Isolation Level
+- Appendix F: Spring Transaction Propagation
+- Appendix G: Understanding the Flushing Mechanism
+- Appendix H: Second Level Cache in Hibernate 7
+
 # Appendix A: (Hibernate) JPA Fundamentals
 
 ## What Is a Persistence Unit?
