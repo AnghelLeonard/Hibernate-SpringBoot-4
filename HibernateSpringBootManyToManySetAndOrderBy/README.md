@@ -1,89 +1,17 @@
----
+# Item 5: Why `Set` Is Better than `List` in `@ManyToMany`
 
-# 📘 Summary of Item 5: *Why Set Is Better than List in @ManyToMany*
+Hibernate internally models a `@ManyToMany` relationship as two unidirectional `@OneToMany` links pointing to the junction table.
 
----
+## Key Differences
 
-## 🔍 Core Idea
-In Hibernate, using **Set** instead of **List** for `@ManyToMany` associations avoids unnecessary DELETE+INSERT operations and results in cleaner, more efficient SQL. When ordering is needed, `@OrderBy` (or `@OrderColumn`) can be used, and Hibernate will preserve the order via `LinkedHashSet`.
+* **Why `List` Fails at Scale:** Removing a single element from a `List` forces Hibernate to `DELETE` all rows for that parent in the junction table and `INSERT` the remaining ones back.
+* **Why `Set` Wins:** Using `Set` allows Hibernate to execute a single targeted `DELETE FROM author_book WHERE author_id = ? AND book_id = ?` statement.
+* **Preserving Order with `Set`:** Annotate the collection with `@OrderBy` (e.g., `@OrderBy("name DESC")`) to sort via SQL `ORDER BY`, and initialize the field with `new LinkedHashSet<>()` to preserve insertion order in the transient state.
 
----
+## Ordered `Set` Example
 
-## 🧩 Why Hibernate Behaves This Way
-Hibernate internally treats a `@ManyToMany` as **two unidirectional @OneToMany associations**, each backed by foreign keys in the junction table.  
-Because of this, when using a **List**, Hibernate must rebuild the entire junction table row set to reflect the in-memory order.
-
----
-
-## 📉 Using List → Inefficient SQL
-Example: Removing a book from an author’s list.
-
-Operation:
-```java
-alicia.removeBook(oneDay);
-```
-
-Hibernate generates:
-- `DELETE FROM author_book_list WHERE author_id = ?`
-- Then **reinserts all remaining entries** to preserve the List order.
-
-This means:
-- More SQL statements  
-- Longer transactions  
-- Unnecessary churn in the junction table
-
----
-
-## 📈 Using Set → Efficient SQL
-Switching to `Set<Book>` and `Set<Author>`:
-
-Hibernate generates **one single DELETE**:
-```
-DELETE FROM author_book_set WHERE author_id = ? AND book_id = ?
-```
-
-No reinserts. No reordering.  
-**Much faster and cleaner.**
-
----
-
-## 🗂 Ordering Results with Set
-Since `HashSet` is unordered, JPA provides two mechanisms:
-
-### 1. `@OrderBy`
-- Adds `ORDER BY` to the SQL query
-- Hibernate preserves order using `LinkedHashSet`
-- Works with `@OneToMany`, `@ManyToMany`, and `@ElementCollection`
-
-Example:
 ```java
 @ManyToMany(mappedBy = "books")
 @OrderBy("name DESC")
-private Set<Author> authors = new HashSet<>();
-```
-
-Result:
-- SQL includes `ORDER BY name DESC`
-- Returned `Set` is ordered accordingly
-
-### 2. `@OrderColumn`
-- Stores ordering in an extra column in the junction table
-- Permanent ordering
-
----
-
-## 🧠 Consistency Tip
-`@OrderBy` + `HashSet` preserves order **only for loaded entities**.  
-If you need consistent ordering **even in transient state**, use:
-
-```java
 private Set<Author> authors = new LinkedHashSet<>();
 ```
-
----
-
-## ✅ Final Recommendation
-**Always use `Set` for `@ManyToMany` associations.**  
-Use `List` only when ordering is intrinsic and you truly need index-based semantics.
-
----
