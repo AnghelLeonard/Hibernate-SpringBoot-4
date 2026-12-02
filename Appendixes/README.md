@@ -1,6 +1,6 @@
 # Table of Contents
 
-- Appendix A: (Hibernate) JPA Fundamentals
+- [Appendix A: (Hibernate) JPA Fundamentals](#appendix-a-hibernate-jpa-fundamentals)
 - Appendix B: Associations Efficiency
 - Appendix C: Five SQL Performance Tips That Will Save Your Day
 - Appendix D: SQL Phenomena
