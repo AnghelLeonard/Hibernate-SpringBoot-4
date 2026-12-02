@@ -1191,3 +1191,137 @@ spring.jpa.properties.hibernate.jdbc.batch_size=50
 spring.jpa.properties.hibernate.order_inserts=true
 spring.jpa.properties.hibernate.order_updates=true
 ```
+
+# Appendix H: Second Level Cache in Hibernate 7
+
+Besides the non-thread-safe, `Session`-bound Persistence Context (also referred to as the First-Level Cache), Hibernate ORM provides a **Second Level Cache** that is bound to the `SessionFactory` and is completely thread-safe. Common modern implementations for Hibernate 7 include **JCache (JSR-107)** providers such as **Ehcache 3** and **Caffeine**, as well as native distributed caches like **Infinispan** and **Hazelcast**.
+
+## Enabling and Configuring the Second Level Cache
+
+Enabling the Second Level Cache in Hibernate 7 involves the following steps and properties:
+
+* **`hibernate.cache.use_second_level_cache`**: Set to `true` to enable the Second Level Cache (note that in Hibernate 7, it is `false` by default unless a `RegionFactory` is configured or this property is explicitly set to `true`).
+* **`hibernate.cache.region.factory_class`**: Fully-qualified class name of the `RegionFactory` implementation (for example, `org.hibernate.cache.jcache.internal.JCacheRegionFactory` when using Ehcache 3 or Caffeine via JCache).
+* **`hibernate.cache.use_reference_entries`**: Setting this to `true` instructs Hibernate that instead of disassembling and copying entire immutable datasets, it can store direct object references in the cache. Immutable (`@Immutable`) entities without associations are not copied into the Second Level Cache; only references to them are stored.
+* **Mark entities to cache**: Annotate cacheable entities with Hibernate's `@Cache` annotation (e.g., `@Cache(usage = CacheConcurrencyStrategy.READ_WRITE)`) and/or Jakarta Persistence's `@Cacheable` (`jakarta.persistence.Cacheable`).
+* **Default concurrency strategy**: You can configure a global default strategy across all cacheable entities via `hibernate.cache.default_cache_concurrency_strategy`, and override it at the entity or collection level using `@Cache`.
+
+A Second Level Cache stores entities in a row-level data format—specifically in their hydrated state, referred to as the **disassembled state**—to guarantee thread safety across concurrent sessions.
+
+### Inspecting Cache Regions and Statistics
+
+When `hibernate.generate_statistics=true` is enabled, you can inspect a cache region programmatically:
+
+```java
+public void inspectCacheRegion(String region) {
+    SecondLevelCacheStatistics stats =
+        getSessionFactory().getStatistics()
+            .getSecondLevelCacheStatistics(region);
+    System.out.println("Region: " + region);                // log region
+    System.out.println("Stats: " + stats);                  // log stats
+    System.out.println("Entries: " + stats.getEntries());   // log entries
+}
+```
+
+*(Note: Depending on the underlying JCache/cache provider, calling `stats.getEntries()` may throw an `UnsupportedOperationException` if entry iteration is not supported by the provider.)*
+
+Unwrapping `SessionFactory` from a Jakarta `EntityManager` can be done as follows:
+
+```java
+@PersistenceContext
+private EntityManager em;
+
+public SessionFactory getSessionFactory() {
+    return em.getEntityManagerFactory().unwrap(SessionFactory.class);
+}
+```
+
+---
+
+## Cache Concurrency Strategies
+
+Hibernate 7 supports four cache concurrency strategies (`org.hibernate.annotations.CacheConcurrencyStrategy`):
+
+* `NONSTRICT_READ_WRITE`
+* `READ_ONLY`
+* `READ_WRITE`
+* `TRANSACTIONAL`
+
+### 1. `NONSTRICT_READ_WRITE`
+This strategy is read-through and does not use locks. It is best suited for data that is rarely modified and where occasional stale reads are acceptable.
+* Inserts, updates, and deletes operate via a read-through strategy.
+* Updates and deletes invalidate/evict cache entries at flush time and after transaction commits.
+* These behaviors apply to both entities and collections.
+
+### 2. `READ_ONLY`
+This strategy is ideal for strictly immutable reference data.
+* Inserting entities is read-through when using `GenerationType.IDENTITY`.
+* Inserting entities is write-through when using `GenerationType.SEQUENCE` or `GenerationType.TABLE`.
+* Inserting into collections is always read-through.
+* Updating entities or collections is not supported and throws an exception.
+* Deleting an entity removes its corresponding cache entry.
+* Deleting a collection removes the corresponding `CacheEntry`, though it does not invalidate the `CollectionCacheEntry`.
+
+### 3. `READ_WRITE`
+This strategy uses **soft locks** to maintain data integrity without requiring JTA transactions. It is asynchronous and supports write-through updates.
+* Inserting entities is read-through if the identifier generation strategy is `IDENTITY`.
+* Inserting entities is write-through if the identifier generation strategy is `SEQUENCE` or `TABLE`.
+* Inserting into collections is always read-through.
+* **Updating entities** is write-through and follows two steps:
+  1. At flush time, the cache entry is replaced with a soft lock (preventing concurrent transactions from reading uncommitted data).
+  2. After commit, the soft lock is replaced with the updated value.
+* **Updating a collection** follows two steps:
+  1. At flush time, the cache entry is replaced with a soft lock.
+  2. After commit, the soft lock remains and is replaced with the updated value on the next read via read-through.
+* **Deleting entities or collections** follows two steps:
+  1. At flush time, the cache entry is replaced with a soft lock.
+  2. After commit, the soft lock is replaced with another lock with an extended timeout period (because soft locks cannot be rolled back; they must expire if a transaction rolls back).
+
+### 4. `TRANSACTIONAL`
+This strategy is designed for data that is frequently modified and rolled back. It provides strict synchronous consistency and requires a Jakarta JTA transaction manager (such as **Narayana** or **Atomikos**) along with a JTA-aware cache provider (such as **Infinispan** or **Hazelcast**).
+* Inserting entities is read-through if the identifier generation strategy is `IDENTITY`.
+* Inserting entities is write-through if the identifier generation strategy is `SEQUENCE` or `TABLE`.
+* Inserting into collections is always read-through.
+* **Updating entities or collections**:
+  1. At flush time, entity modifications are applied in the transactional cache while collection cache regions are invalidated (visible only to the current transaction).
+  2. After commit, modifications become visible to all transactions (collection cache regions remain invalid until next read).
+* **Deleting entities or collections** removes all corresponding cache entries within the JTA transaction boundary.
+
+---
+
+## Query Cache
+
+Besides entities and collections, Hibernate 7 can cache the result sets of `SELECT` queries.
+
+* Enable the query cache via `hibernate.cache.use_query_cache=true`.
+* Hibernate uses a read-through strategy and stores cached query results in the **`default-query-results-region`** (while tracking table modification timestamps in `default-update-timestamps-region`).
+* For **JPQL/HQL** queries, Hibernate automatically tracks tablespace updates to invalidate stale query results and preserve consistency.
+* For **native SQL** queries, Hibernate cannot automatically determine which tables are affected and will invalidate the entire query cache region unless you explicitly declare the affected entity/tablespace via `addSynchronizedEntityClass(...)` or `addSynchronizedQuerySpace(...)`.
+* **Rule of thumb:** The Query Cache yields the best performance gains on immutable or rarely modified entities where the same query parameters are executed frequently.
+
+### Spring Data JPA Query Cache Example
+
+In a Spring Boot application using Hibernate 7, enable query caching on a repository method using `org.hibernate.jpa.HibernateHints.HINT_CACHEABLE`:
+
+```java
+import jakarta.persistence.QueryHint;
+import org.hibernate.jpa.HibernateHints;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
+
+public interface BookRepository extends JpaRepository<Book, Long> {
+
+    @Query("SELECT b FROM Book b WHERE b.price > ?1")
+    @QueryHints(value = @QueryHint(name = HibernateHints.HINT_CACHEABLE, value = "true"))
+    List<Book> fetchByPrice(int price);
+}
+```
+
+---
+
+## Hibernate Second Level Cache vs. Spring Cache Abstraction
+
+Do not confuse Hibernate's Second Level Cache with Spring Framework's caching abstraction:
+
+* **Hibernate Second Level Cache** operates transparently inside the ORM persistence layer, caching entity state (disassembled rows), associations, and JPQL/Criteria query results across Hibernate `Session`s.
+* **Spring Caching** is enabled via `@EnableCaching` and operates at the application/service method level using annotations such as `@Cacheable`, `@CachePut`, `@CacheEvict`, and `@CacheConfig`. It supports providers ranging from in-memory `ConcurrentHashMap` to **Caffeine**, **Ehcache 3**, **JCache**, **Hazelcast**, and **Redis**.
