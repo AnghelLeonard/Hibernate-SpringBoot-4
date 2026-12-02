@@ -1,60 +1,21 @@
----
+# Item 19: How to Unproxy a Proxy
 
-# 📘 Summary of Item 1: *Shaping an Effective `@OneToMany` Association*
+## How Hibernate Proxies Work
+* `EntityManager#getReference()` / `getReferenceById()` returns a runtime subclass proxy (`Author$HibernateProxy`) with unpopulated fields that lazily triggers a `SELECT` when accessed inside an open Persistence Context (otherwise throwing `LazyInitializationException`).
+* Collections are wrapped in `PersistentBag`/`PersistentList`, `PersistentSet`, or `PersistentMap`.
+* **Equality:** A loaded entity instance and its proxy are **not** equal (`author.equals(proxy)` is `false`).
 
-Item 1 explains how to correctly design and optimize a **bidirectional `@OneToMany` / `@ManyToOne`** relationship in JPA/Hibernate, using the classic **Author → Book** example. The goal is to avoid unnecessary SQL operations, maintain consistency, and ensure good performance.
+## Checking Initialization
+* **Associations / Entities:** Use `Hibernate.isInitialized(proxy)` or JPA's `Persistence.getPersistenceUtil().isLoaded(proxy)`.
+* **Lazy Scalar Attributes:** Use `Hibernate.isPropertyInitialized(proxy, "fieldName")` (avoid using this for associations, as it can return false positives).
 
-### **Key Best Practices**
-
-### **1. Prefer Bidirectional Over Unidirectional**
-- A bidirectional mapping (`Author` ↔ `Book`) avoids the inefficiencies of a unidirectional `@OneToMany`.
-- The `@ManyToOne` side controls the foreign key, making operations cheaper.
-
-### **2. Cascade Only From Parent to Child**
-- Use cascading on the parent (`Author`) side:
-  - `@OneToMany(cascade = CascadeType.ALL)`
-- **Never** cascade from child to parent (`@ManyToOne`), as it signals poor domain design.
-
-### **3. Always Set `mappedBy` on the Parent**
-- `mappedBy = "author"` tells Hibernate that the `Book.author` field owns the relationship.
-- Prevents Hibernate from creating a join table.
-
-### **4. Use `orphanRemoval = true`**
-- Automatically deletes child entities removed from the parent’s collection.
-- Ensures no “orphan” rows remain in the database.
-
-### **5. Keep Both Sides in Sync**
-Use helper methods on the parent:
-
+## Unproxying Example
 ```java
-public void addBook(Book book) {
-    books.add(book);
-    book.setAuthor(this);
-}
+Author proxy = authorRepository.getReferenceById(1L);
+
+// Initializes the proxy (executes SELECT) and returns the underlying entity class
+Author unproxiedAuthor = (Author) Hibernate.unproxy(proxy);
+
+// Now equals() against a loaded Author instance returns true
+boolean isEqual = loadedAuthor.equals(unproxiedAuthor); // true
 ```
-
-This prevents inconsistent state in the persistence context.
-
-### **6. Override `equals()` and `hashCode()` on the Child**
-- Implement these methods in the child (`Book`) using the identifier.
-- Ensures correct behavior in collections and during state transitions.
-
-### **7. Use Lazy Fetching**
-- `@OneToMany` is lazy by default.
-- Explicitly set `@ManyToOne(fetch = FetchType.LAZY)` to avoid unnecessary eager loads.
-
-### **8. Be Careful With `toString()`**
-- Avoid referencing lazy-loaded associations inside `toString()`.
-- Doing so triggers extra SQL queries.
-
----
-
-## **Overall Takeaway**
-A well‑designed bidirectional `@OneToMany` association:
-
-- avoids extra tables,
-- minimizes SQL operations,
-- keeps the domain model consistent,
-- and performs significantly better than a unidirectional `@OneToMany`.
------------------------------------------------------------------------------------------------------------------------    
-
