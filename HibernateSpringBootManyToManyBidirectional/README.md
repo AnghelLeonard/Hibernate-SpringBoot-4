@@ -1,112 +1,103 @@
----
+# Item 4: How to Effectively Shape the `@ManyToMany` Association
 
-# 📘 Summary of Item 4: *How to Effectively Shape the @ManyToMany Association*
+A bidirectional `@ManyToMany` relies on a hidden junction table containing foreign keys to both parent tables.
 
-Item 4 explains how to correctly design and optimize a **bidirectional @ManyToMany** relationship in JPA/Hibernate using the classic **Author–Book** example (authors write multiple books; books can have multiple authors).
+## Best Practices
 
----
+* **Designate an Owner:** Define one entity as the owning side and mark the other side with `mappedBy` so Hibernate does not generate two separate junction tables.
+* **Prefer `Set` over `List`:** Map collections on both sides as `java.util.Set` (`HashSet`) instead of `List`.
+* **Synchronize Both Sides:** Provide `add*()` and `remove*()` helper methods on the primary entity manipulated by your business logic.
+* **Avoid `CascadeType.ALL` and `CascadeType.REMOVE`:** Cascading deletes in `@ManyToMany` removes shared target entities rather than just the link row; restrict cascades to `{CascadeType.PERSIST, CascadeType.MERGE}`.
+* **Configure `@JoinTable`:** Explicitly define the junction table name and join columns using `@JoinTable` on the owning side.
+* **Maintain `LAZY` Fetching & Safe Overrides:** Keep the default `FetchType.LAZY`, override `equals()` and `hashCode()` on **both** entities, and exclude collections from `toString()`.
 
-## 🔍 1. Understanding the @ManyToMany Structure  
-- A **junction table** (join table) stores the relationship.  
-- Both sides are **parents**—neither holds a foreign key directly.  
-- The join table acts as the **child-side**.
-
----
-
-## 🧭 2. Choose the Owner Side  
-Only **one side** should be the owner; the other must use `mappedBy`.
-
-Example:  
-- **Author** is the owner  
-- **Book** uses `mappedBy = "books"`
-
-This ensures updates propagate correctly and avoids duplicate join table entries.
-
----
-
-## 🧺 3. Always Use `Set`, Not `List`  
-- `Set` avoids expensive delete‑and‑reinsert cycles in the join table.  
-- `List` forces Hibernate to reorder entries, causing multiple DELETE/INSERT operations.  
-- `Set` allows Hibernate to generate a **single DELETE** for removing an association.
-
-This is a major performance recommendation.
-
----
-
-## 🔄 4. Keep Both Sides in Sync  
-Use helper methods to maintain consistency:
+## Reference Implementation
 
 ```java
-public void addBook(Book book) {
-    this.books.add(book);
-    book.getAuthors().add(this);
+@Entity
+public class Author implements Serializable {
+
+    private static final long serialVersionUID = 1L;
+
+    @Id
+    private Long id;
+    private String name;
+    private String genre;
+    private int age;
+
+    @ManyToMany(cascade = {CascadeType.PERSIST, CascadeType.MERGE})
+    @JoinTable(
+        name = "author_book",
+        joinColumns = @JoinColumn(name = "author_id"),
+        inverseJoinColumns = @JoinColumn(name = "book_id")
+    )
+    private Set<Book> books = new HashSet<>();
+
+    public void addBook(Book book) {
+        this.books.add(book);
+        book.getAuthors().add(this);
+    }
+
+    public void removeBook(Book book) {
+        this.books.remove(book);
+        book.getAuthors().remove(this);
+    }
+
+    public void removeBooks() {
+        Iterator<Book> iterator = this.books.iterator();
+        while (iterator.hasNext()) {
+            Book book = iterator.next();
+            book.getAuthors().remove(this);
+            iterator.remove();
+        }
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (obj == null) return false;
+        if (!(obj instanceof Author)) return false;
+        return id != null && id.equals(((Author) obj).id);
+    }
+
+    @Override
+    public int hashCode() {
+        return getClass().hashCode();
+    }
+
+    @Override
+    public String toString() {
+        return "Author{" + "id=" + id + ", name=" + name + ", genre=" + genre + ", age=" + age + '}';
+    }
+}
+
+@Entity
+public class Book implements Serializable {
+
+    private static final long serialVersionUID = 1L;
+
+    @Id
+    private Long id;
+    private String title;
+    private String isbn;
+
+    @ManyToMany(mappedBy = "books")
+    private Set<Author> authors = new HashSet<>();
+
+    @Override
+    public boolean equals(Object obj) {
+        if (obj == null) return false;
+        if (!(obj instanceof Book)) return false;
+        return id != null && id.equals(((Book) obj).id);
+    }
+
+    @Override
+    public int hashCode() {
+        return getClass().hashCode();
+    }
+
+    @Override
+    public String toString() {
+        return "Book{" + "id=" + id + ", title=" + title + ", isbn=" + isbn + '}';
+    }
 }
 ```
-
-This prevents mismatched state between the two sides.
-
----
-
-## 🚫 5. Avoid `CascadeType.ALL` and `CascadeType.REMOVE`  
-- Removing an Author should **not** delete Books, because Books may belong to other Authors.  
-- Recommended:  
-  ```java
-  cascade = {CascadeType.PERSIST, CascadeType.MERGE}
-  ```
-
----
-
-## 🧱 6. Explicitly Configure the Join Table  
-Use `@JoinTable` to define:
-- Table name  
-- Join column names  
-- Inverse join column names  
-
-This avoids confusion and makes native queries easier.
-
----
-
-## 💤 7. Keep Fetch Type Lazy  
-- `@ManyToMany` defaults to LAZY—keep it that way.  
-- Avoid `FetchType.EAGER`, which can cause massive performance issues.
-
----
-
-## 🧩 8. Override `equals()` and `hashCode()`  
-- Must be overridden on **both sides**.  
-- Use the entity ID (with null checks).  
-- Ensures consistent behavior across persistence operations.
-
----
-
-## 🧵 9. Override `toString()` Carefully  
-- Include only basic fields.  
-- Never include collections—this triggers extra SQL or LazyInitializationException.
-
----
-
-## 🛠️ 10. Alternative: Replace @ManyToMany with Two @OneToMany  
-Mapping the join table as an entity gives:
-- More flexibility  
-- Ability to store extra attributes (e.g., contribution role, order)  
-- Better control over operations  
-
-The chapter links to an article explaining this approach.
-
----
-
-# ⭐ Final Takeaways
-
-### ✔ Best Practices for @ManyToMany  
-- Use **Set**, not List  
-- Define **owner** and **mappedBy** correctly  
-- Avoid cascading deletes  
-- Keep fetch type **LAZY**  
-- Use helper methods to sync both sides  
-- Override equals/hashCode on both entities  
-- Configure join table explicitly  
-
-### ✔ When to Avoid @ManyToMany  
-If you need extra attributes or fine‑grained control, map the join table as an entity instead.
-
----
