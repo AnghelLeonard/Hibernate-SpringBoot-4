@@ -1,72 +1,36 @@
----
+# Item 31: How to Fetch DTOs via `@SqlResultSetMapping` and `@NamedNativeQuery`
 
-# Summary of Item 34 — *Fetching DTOs with @SqlResultSetMapping and @NamedNativeQuery*
+## Overview
+Because native SQL queries do not support JPQL constructor expressions (`SELECT new ...`), JPA provides `@SqlResultSetMapping` paired with `@NamedNativeQuery` to map native result sets into scalars, DTOs, Java records, or entities.
 
-### **Purpose of the Item**
-This item explains how to use **JPA’s @SqlResultSetMapping** together with **@NamedNativeQuery** to fetch
-- Scalar values  
-- DTOs (Java records) via constructor mapping  
-- Entities via entity mapping  
+## Constructor Mapping Example (DTO / Java Record)
+```java
+@NamedNativeQuery(
+    name = "Author.fetchNameAndAge",
+    query = "SELECT name, age FROM author",
+    resultSetMapping = "AuthorDtoMapping"
+)
+@SqlResultSetMapping(
+    name = "AuthorDtoMapping",
+    classes = @ConstructorResult(
+        targetClass = AuthorDto.class,
+        columns = {
+            @ColumnResult(name = "name"),
+            @ColumnResult(name = "age")
+        }
+    )
+)
+@Entity
+public class Author implements Serializable { ... }
+```
 
----
-
-## **1. Scalar Mapping (ColumnResult)**
-
-**Goal:** Fetch a single column (e.g., `name`) from the `author` table.
-
-**Key points:**
-- Use `@SqlResultSetMapping` with `@ColumnResult`.
-- Define a `@NamedNativeQuery` that selects only the needed column.
-- Repository method uses `@Query(nativeQuery = true)` and returns `List<String>`.
-
-**Example:**  
-Mapping only the `name` column and returning a list of names.
-
----
-
-## **2. Constructor Mapping (DTO Projection)**
-
-**Goal:** Fetch only selected fields (e.g., `name` and `age`) into a DTO (`AuthorDto`) or a Java record (`AuthorRecord`).
-
-**Why:**  
-Native queries **cannot** use JPQL constructor expressions, so `ConstructorResult` is required.
-
-**Key points:**
-- Add `@SqlResultSetMapping` with `@ConstructorResult`.
-- Map each column to constructor parameters.
-- Define a `@NamedNativeQuery` selecting only the required fields.
-- Repository returns `List<AuthorDto>`.
-
-**DTO(Java record) example:**
-A simple immutable class with `name` and `age` fields and a matching constructor.
-
----
-
-## **3. Entity Mapping (EntityResult)**
-
-**Goal:** Fetch full entities (or multiple entities) using native queries.
-
-**Key points:**
-- Use `EntityResult` inside `@SqlResultSetMapping`.
-- Useful when native SQL joins or complex queries are needed.
-- GitHub examples are referenced for full implementations.
-
----
-
-## **4. Additional Notes**
-
-- The examples follow the convention `{EntityName}.{RepositoryMethodName}` for naming queries, but you can also use `@Query(name="...")`.
-- XML-based mappings (`orm.xml`) are also possible.
-- If you want to bypass `@NamedNativeQuery`, you can use `EntityManager` directly with `SqlResultSetMapping`.
-
----
-
-## **Core Takeaway**
-**@SqlResultSetMapping + @NamedNativeQuery** gives you full control over how native SQL results are mapped:
-- **ColumnResult** → scalar values  
-- **ConstructorResult** → DTOs/Java records  
-- **EntityResult** → entities  
-
-This is essential when working with native SQL in Spring Boot + JPA, especially for performance‑optimized projections.
-
----
+## Spring Data Repository Integration
+Match the repository method name to the `{EntityName}.{MethodName}` convention and annotate with `@NativeQuery`:
+```java
+@Repository
+@Transactional(readOnly = true)
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+    @NativeQuery
+    List<AuthorDto> fetchNameAndAge();
+}
+```
