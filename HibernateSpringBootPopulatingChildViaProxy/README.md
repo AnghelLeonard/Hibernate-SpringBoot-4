@@ -1,60 +1,29 @@
----
+# Item 12: How to Populate a Child-Side Parent Association via a Hibernate-Specific Proxy
 
-# 📘 Summary of Item 14: *How to Populate a Child-Side Parent Association via a Hibernate Proxy*
+## Overview
+* When persisting a child entity (`Book`) that references an existing parent (`Author`) via `@ManyToOne` or `@OneToOne`, fetching the full parent entity with `findById()` triggers an unnecessary `SELECT` query.
+* Calling `getReferenceById()` (which delegates to `EntityManager#getReference()`) returns an uninitialized Hibernate proxy containing only the primary key, allowing Hibernate to populate the foreign key without hitting the database.
 
-## 🎯 Core Idea
-The item explains how to efficiently associate a child entity with its parent in JPA/Hibernate by using **Hibernate-specific proxies** instead of fully loading the parent entity from the database. This improves performance by avoiding unnecessary `SELECT` queries.
+## Comparison
+* **`findById(1L)`:** Executes `SELECT ... FROM author WHERE id = 1` followed by `INSERT INTO book ...`.
+* **`getReferenceById(1L)`:** Executes **only** `INSERT INTO book ...`.
 
----
+## Example
+```java
+@Transactional
+public void addBookToAuthor() {
+    // Returns an uninitialized proxy; no SELECT query is executed
+    Author proxy = authorRepository.getReferenceById(1L);
 
-# 🧩 Key Concepts
+    Book book = new Book();
+    book.setIsbn("001-MJ");
+    book.setTitle("The Canterbury Anthology");
+    book.setAuthor(proxy);
 
-## 🔹 `findById()` vs. `getReferenceById()`
-### **`findById()`**
-- Uses `EntityManager.find()`.
-- Returns the **actual entity**.
-- Triggers a `SELECT` query if the entity is not already cached.
-- When used in a child–parent association, it loads the parent even if only the parent’s ID is needed.
+    bookRepository.save(book);
+}
+```
 
-### **`getReferenceById()`**
-- Uses `EntityManager.getReference()`.
-- Returns a **Hibernate proxy**, not the actual entity.
-- Does **not** trigger a `SELECT` query unless the proxy is accessed.
-- Hibernate can set the foreign key using the proxy alone.
-
----
-
-# 📚 Example Scenario
-Entities:
-- **Author** (parent)
-- **Book** (child)
-- Relationship: `@ManyToOne` (lazy, unidirectional)
-
-Goal: Create a new `Book` for an existing `Author` with ID `1`.
-
----
-
-# 🆚 Behavior Comparison
-
-## Using `findById()`  
-Triggers:
-1. `SELECT` author by ID  
-2. `INSERT` new book with `author_id`
-
-## Using `getReferenceById()`  
-Triggers:
-- Only the `INSERT` statement  
-- No `SELECT` is needed because the proxy provides the ID
-
-This makes `getReferenceById()` the more efficient choice when you only need the parent’s identifier.
-
----
-
-# 🚀 Why This Matters
-Using `getReferenceById()`:
-- Reduces database load  
-- Avoids unnecessary queries  
-- Improves performance in write-heavy operations  
-- Works perfectly for setting foreign keys in child entities
-
----
+## Additional Notes
+* Avoid assigning manual IDs with `save()` (which triggers `merge()` and a lead `SELECT`); prefer generated IDs or `persist()`.
+* Hibernate 6.0 / Jakarta Persistence 3.2 also adds `EntityManager#getReference(T entity)` for detached instances.
