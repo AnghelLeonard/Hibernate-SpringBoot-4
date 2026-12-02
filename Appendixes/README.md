@@ -780,4 +780,414 @@ Let’s remove `@Transactional(propagation = Propagation.REQUIRED)` from `insert
 * **Step 4:** Until the flow hits the `save()` method present in `insertSecondAuthor()`, the code is executed outside of a physical transaction. By default, `save()` is under the `Propagation.REQUIRED` umbrella, so Spring creates a physical transaction, performs the insert (for Alicia Tom), and commits this transaction.
 * **Step 5:** When `RuntimeException` is thrown, there is no physical transaction, so nothing is rolled back.
 
-> **Note:** The suite of examples used in this appendix is available on GitHub.
+> **Note:** The suite of examples used in this appendix is available on [GitHub](https://github.com/AnghelLeonard/Hibernate-SpringBoot-4/tree/main/HibernateSpringBootTransactionPropagation).
+
+# Appendix G:  Understanding the Flushing Mechanism
+
+Flushing is the mechanism of synchronizing the in-memory persistent state (Persistence Context) with the database. During a transaction’s lifespan, flushing can occur multiple times and can be done manually (via an explicit call of the `EntityManager#flush()` method or the Hibernate-specific `Session#flush()`—use this technique only if it is absolutely necessary) or automatically. Automatic flush is very convenient since you may forget to explicitly call the `flush()` method (especially before the transaction commits). If pending changes have not been flushed and the Persistence Context is cleared or closed, those unflushed changes are discarded. Note, however, that flushing is not the same as committing; flushed changes may still be rolled back if the transaction does not commit successfully.
+
+Besides storing or caching the entities (remember that the Persistence Context is also known as the First Level Cache), the Persistence Context acts as a buffer for entities’ state transitions. In other words, the Persistence Context buffers the entities’ modifications that you perform via entity state management methods (e.g., `persist()`, `remove()`, etc.) provided by the `EntityManager` API (or, in Hibernate ORM, by the `Session` API).
+
+The Persistence Context acts as a transactional write-behind cache. What does this mean? First of all, since the entities’ state modifications are buffered, Hibernate can postpone the Persistence Context flush until the last moment. However, at flush time (which can be multiple times during a transaction), Hibernate translates the buffered entities’ state transitions into Data Manipulation Language (DML) statements (`INSERT`, `UPDATE`, and `DELETE`), which are meant to synchronize the in-memory persistent state with the database. The operation of copying the entity state into an `INSERT` or `UPDATE` statement is called *dehydration* in Hibernate. Since the pending modifications are delayed until the last moment, Hibernate can often reduce unnecessary database operations and generate a more efficient sequence of DML statements during flush to synchronize the in-memory Persistence Context with the database. Obviously, by manually forcing flush (by explicitly calling `flush` methods), you may diminish the benefits of letting Hibernate decide the best flush plan. For example, among the benefits of a transactional write-behind cache are these:
+
+* JDBC batching is used.
+* If an entity is updated more than once, Hibernate still fires only one `UPDATE` statement.
+* If an entity is updated and then deleted, only the `DELETE` is performed.
+
+---
+
+## Strict Flush Order of Actions
+
+Until the flush time, Hibernate tracks entity state inside the Persistence Context and queues the resulting DML actions in the `ActionQueue` until flush time. At flush time, Hibernate empowers a very strict order of processing these actions, as follows:
+
+1. `OrphanRemovalAction`
+2. `EntityInsertAction` and `EntityIdentityInsertAction`
+3. `EntityUpdateAction`
+4. `QueuedOperationCollectionAction`
+5. `CollectionRemoveAction`
+6. `CollectionUpdateAction`
+7. `CollectionRecreateAction`
+8. `EntityDeleteAction`
+
+It’s very important to be aware of this order. In a nutshell, the DML corresponding to the entities’ actions starts with `INSERT` statements, continues with `UPDATE` statements, and finishes with `DELETE` statements. Since this strict order governs the data access layer actions and it was chosen to minimize the chances of constraint violations, you have to pay attention to how you write and interpret your data access layer code. Coding without respect to this strict order may lead to unexpected behaviors and exceptions (e.g., `ConstraintViolationException`). Whenever you are in such situations, take your time and try to find the correct fix. Almost always, the wrong fix (hack) is to disturb this order by forcing flushes via explicitly calling the flush methods. Consider that explicit flush is a code smell and should be used only in a handful of cases (e.g., in batching inserts or in bulk operations such as deletes).
+
+---
+
+## Flush Before Executing a Data Query Language (DQL): `SELECT` Query
+
+With the default `AUTO` flush mode, Hibernate may automatically flush the Persistence Context before executing a JPQL, HQL, or Criteria query whenever such synchronization is required to prevent stale query results. This behavior helps preserve transactional consistency and read-your-own-writes semantics. During the flush, pending entity state transitions are synchronized with the database, making them visible to subsequent queries executed within the same transaction. However, flushing is not the same as committing; the changes remain part of the current transaction and generally become visible to other transactions only after a successful commit.
+
+---
+
+## Flush Before Transaction Commits
+
+The Persistence Context acts as a transactional write-behind cache, accumulating entity state changes in memory until they are synchronized with the database. Before a transaction commits, Hibernate automatically flushes the Persistence Context (unless automatic flushing is disabled). During this flush, pending entity state transitions are translated into SQL `INSERT`, `UPDATE`, `DELETE`, and collection operations and are executed against the database. This synchronization ensures that all pending changes participate in the transaction commit. However, flushing is not the same as committing; flushed changes may still be rolled back if the transaction fails. Only after a successful commit do the changes become durable.
+
+---
+
+## Automatic Flush Modes
+
+Hibernate 7 supports automatic flushing before transaction commit and, depending on the configured flush mode, before query execution. JPA defines two flush modes: `AUTO` and `COMMIT`.
+
+* **`AUTO`**: With `AUTO`, the provider must ensure that queries do not observe stale state, which may require flushing before query execution.
+* **`COMMIT`**: With `COMMIT`, synchronization is normally deferred until transaction commit.
+
+Hibernate extends this model with four flush modes: `AUTO`, `COMMIT`, `ALWAYS`, and `MANUAL`. Hibernate's default `AUTO` mode uses an optimization strategy that flushes before query execution only when necessary to ensure query correctness. Therefore, Hibernate often avoids unnecessary flushes and may delay synchronization until commit time whenever pending changes cannot affect the currently executing query.
+
+Hibernate's optimized `AUTO` flush mode has one limitation when dealing with native SQL queries. Because Hibernate does not fully understand arbitrary SQL, it cannot always determine which database tables influence the query result. Therefore, it may require explicit synchronization metadata such as `addSynchronizedEntityClass()`, `addSynchronizedEntityName()`, or `addSynchronizedQuerySpace()`. When Hibernate operates in JPA-compliant mode, `AUTO` flushing follows JPA semantics and flushes before native queries when required. However, when using Hibernate's native `Session` API and relying on Hibernate-specific flush behavior, native SQL queries may require additional synchronization information or a different flush mode to guarantee read-your-own-writes consistency.
+
+This `AUTO` flush mode is used automatically only if you are bootstrapping Hibernate natively (e.g., via the `HibernateSessionFactoryBuilder`, `BootstrapServiceRegistryBuilder`, etc.). If you bootstrap Hibernate as the JPA provider, this flush mode is not used automatically. Therefore, the specific inconsistency risk associated with Hibernate's legacy native-query `AUTO` flush behavior does not normally exist when Hibernate is used as a JPA provider.
+
+Using Spring Boot and `spring-boot-starter-data-jpa` as the starter for using Spring Data JPA with Hibernate will rely on JPA’s `AUTO` flush mode, not on the Hibernate-specific `AUTO` flush mode.
+
+* **`ALWAYS`**: Flushes the Persistence Context before every query execution and before transaction commit. Unlike Hibernate's `AUTO` mode, which flushes only when necessary to prevent stale query results, `ALWAYS` performs a flush unconditionally before every query. This behavior is stricter than both Hibernate `AUTO` and JPA `AUTO` semantics and is usually unnecessary and less efficient.
+* **`MANUAL`**: Disables automatic flushing. The Persistence Context is synchronized with the database only when `Session.flush()` (or `EntityManager.flush()`) is called explicitly. Hibernate does not automatically flush before query execution or before transaction commit, making this mode useful for read-only workloads and special batch-processing scenarios where the application wants full control over synchronization timing.
+
+---
+
+## Let The Code Talk
+
+Use targeted `@Transactional` service methods with SQL logging enabled (`spring.jpa.show-sql=true`) to observe how Hibernate 7 buffers, reorders, and flushes DML statements.
+
+Assume a standard JPA entity for these examples:
+
+```java
+@Entity
+public class Book {
+    @Id
+    private Long id;
+
+    @Column(unique = true, nullable = false)
+    private String isbn;
+
+    private String title;
+    // getters, setters, constructors
+}
+```
+
+### 1. Transactional Write-Behind Optimizations
+
+Because the Persistence Context buffers state transitions until flush time, Hibernate eliminates redundant SQL statements.
+
+```java
+@Service
+public class WriteBehindService {
+
+    @Autowired
+    private BookRepository bookRepository;
+
+    @Transactional
+    public void demonstrateCoalescing(Long id) {
+        Book book = bookRepository.findById(id).orElseThrow();
+
+        // multiple updates in memory (only ONE UPDATE at commit)
+        book.setTitle("Draft Title");
+        book.setTitle("Final Title");
+    }
+
+    @Transactional
+    public void demonstrateUpdateThenDelete(Long id) {
+        Book book = bookRepository.findById(id).orElseThrow();
+
+        // Update is skipped entirely (only ONE DELETE at commit)
+        book.setTitle("Temporary Title");
+        bookRepository.delete(book);
+    }
+}
+```
+
+### 2. Flush != Commit And Unflushed `clear()` Data Loss
+
+Flushing sends SQL to the database within the current transaction, while `clear()` wipes pending in-memory changes that have not been flushed yet.
+
+```java
+@Service
+public class FlushLifecycleService {
+
+    @PersistenceContext
+    private EntityManager em;
+
+    @Transactional
+    public void flushDoesNotCommit() {
+        Book book = new Book("978-0134685991", "Effective Java");
+        em.persist(book);
+
+        // Executes INSERT immediately in the database transaction,
+        // but NOT durable yet
+        em.flush();
+
+        // Transaction rolls back and the flushed INSERT is undone
+        throw new RuntimeException("Triggering rollback");
+    }
+
+    @Transactional
+    public void clearDiscardsUnflushedChanges(Long id) {
+        Book book = em.find(Book.class, id);
+        book.setTitle("Updated Title");
+
+        // Persistence Context is cleared BEFORE flush (UPDATE is lost)
+        em.clear();
+    }
+}
+```
+
+### 3. Strict `ActionQueue` Order (`INSERT`, `UPDATE`, `DELETE`)
+
+Hibernate executes `INSERT`s before `DELETE`s regardless of your Java code order. Replacing a row with a unique constraint by deleting and re-inserting triggers a `ConstraintViolationException`.
+
+```java
+@Service
+public class ActionOrderService {
+
+    @Autowired
+    private BookRepository bookRepository;
+
+    @PersistenceContext
+    private EntityManager em;
+
+    // This fails, Hibernate runs INSERT before DELETE, violating unique ISBN
+    @Transactional
+    public void replaceBookBroken(String isbn, String newTitle) {
+        Book existing = bookRepository.findByIsbn(isbn).orElseThrow();
+        bookRepository.delete(existing); // queued for Step 8 (DELETE)
+
+        Book replacement = new Book(isbn, newTitle);
+        bookRepository.save(replacement); // queued for Step 2 (INSERT) !!!
+    }
+
+    // Code smell: forces DELETE early via manual flush()
+    @Transactional
+    public void replaceBookHack(String isbn, String newTitle) {
+        Book existing = bookRepository.findByIsbn(isbn).orElseThrow();
+        bookRepository.delete(existing);
+        em.flush(); // disturbs write-behind optimization
+
+        bookRepository.save(new Book(isbn, newTitle));
+    }
+
+    // Fix: mutate the managed entity instead of delete + insert
+    @Transactional
+    public void replaceBookClean(String isbn, String newTitle) {
+        Book existing = bookRepository.findByIsbn(isbn).orElseThrow();
+        existing.setTitle(newTitle); // queued as a single UPDATE
+    }
+}
+```
+
+### 4. Flush Before DQL (`SELECT`) And Flush Modes
+
+Spring Boot uses JPA's `FlushModeType.AUTO` by default, flushing pending changes before JPQL or native queries so you read your own writes.
+
+```java
+@Service
+public class QueryFlushService {
+
+    @PersistenceContext
+    private EntityManager em;
+
+    @Transactional
+    public List<Book> autoFlushBeforeJpql() {
+        em.persist(new Book("978-1617294945", "Spring in Action"));
+
+        // JPA AUTO mode automatically flushes the INSERT before running SELECT
+        // so the new book appears in the result list
+        return em.createQuery("SELECT b FROM Book b", Book.class)
+                 .getResultList();
+    }
+
+    @Transactional
+    public List<Book> commitModeSkipsQueryFlush() {
+        em.setFlushMode(FlushModeType.COMMIT);
+        em.persist(new Book("978-0321125217", "Domain-Driven Design"));
+
+        // Flush is deferred until commit
+        // (query returns STALE data (misses new book))
+        return em.createQuery("SELECT b FROM Book b", Book.class)
+                 .getResultList();
+    }
+}
+```
+
+If you unwrap Hibernate's native `Session` and bypass JPA mode, native SQL queries will not trigger a flush unless you register the affected table via `session.createNativeQuery(...).addSynchronizedEntityClass(Book.class)`.
+
+### 5. Justified Manual `flush()` (Batch Processing)
+
+Manual flushing is recommended when processing large datasets so you can clear the Persistence Context periodically and avoid `OutOfMemoryError`.
+
+```java
+@Service
+public class BatchInsertService {
+
+    @PersistenceContext
+    private EntityManager em;
+
+    @Transactional
+    public void bulkInsertBooks(List<Book> books) {
+        int batchSize = 50;
+
+        for (int i = 0; i < books.size(); i++) {
+            em.persist(books.get(i));
+
+            if (i > 0 && i % batchSize == 0) {
+                em.flush(); // push batch to database
+                em.clear(); // free memory in Persistence Context
+            }
+        }
+    }
+}
+```
+
+---
+
+## Let’s Go Beyond Basics
+
+Let’s consider a production-grade financial ledger settlement workflow in Spring Boot and Hibernate 7. It combines primary key generation strategies (`SEQUENCE` vs. `IDENTITY`), dynamic `FlushMode` switching, chunked JDBC batching with memory eviction, bulk JPQL mutations, and query-space synchronization for native SQL queries within a single ACID transaction.
+
+The sequence diagram below illustrates how `LedgerSettlementOrchestrator` coordinates the `EntityManager`/`Session`, Persistence Context, `ActionQueue`, and database across seven distinct synchronization phases.
+
+![Figure G-1: Sequence diagram](./images/figure-g-1.png)
+
+### Sequence Meaning
+
+* **Batched write-behind (Steps 2–4):** `SEQUENCE` IDs with `allocationSize=50` allow `persist()` to buffer `EntityInsertAction`s in the `ActionQueue` without hitting the database until `flush()` fires a 50-row JDBC batch, followed immediately by `clear()` to reclaim heap memory.
+* **Isolation boundary (Step 5):** Flushing and clearing before the bulk JPQL `UPDATE` guarantees the database holds all pending rows and ensures no stale managed entities remain in memory to overwrite the bulk update at commit time.
+* **Query-space synchronization (Step 7):** Restoring `FlushMode.AUTO` and registering `LedgerEntry.class` via `addSynchronizedEntityClass()` forces Hibernate to flush the staged `feeEntry` right before executing the native `SELECT SUM(...)` query.
+
+### Entity Design: `SEQUENCE` vs. `IDENTITY` Impact on Flush
+
+Using `GenerationType.SEQUENCE` with an `allocationSize` of `50` allows Hibernate to pre-allocate primary key values in memory and postpone SQL `INSERT` execution until flush time, enabling JDBC batching. On the other hand, `GenerationType.IDENTITY` forces Hibernate to execute each `INSERT` immediately upon `persist()` to retrieve the database-generated key, breaking transactional write-behind buffering.
+
+```java
+@Entity
+@Table(name = "ledger_entry")
+public class LedgerEntry {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.SEQUENCE,
+                    generator = "ledger_seq")
+    @SequenceGenerator(
+        name = "ledger_seq",
+        sequenceName = "ledger_entry_seq",
+        allocationSize = 50
+    )
+    private Long id;
+
+    @Column(name = "account_code", nullable = false)
+    private String accountCode;
+
+    @Column(nullable = false)
+    private BigDecimal amount;
+
+    @Column(nullable = false)
+    private String status; // "PENDING", "SETTLED", "ARCHIVED"
+
+    // getters, setters, constructors
+}
+```
+
+### Spring Boot Orchestrator Implementation
+
+The service below coordinates four competing Persistence Context behaviors in a strict sequence so no rows are lost, stale in-memory state never overwrites bulk updates, and native SQL queries observe uncommitted transactional writes.
+
+```java
+@Service
+public class LedgerSettlementOrchestrator {
+
+    @PersistenceContext
+    private EntityManager em;
+
+    @Transactional
+    public BigDecimal settleAndReconcile(
+            List<LedgerEntry> incomingEntries, String targetAccount) {
+
+        Session session = em.unwrap(Session.class);
+
+        // Step 1
+        // Switch to COMMIT mode temporarily to prevent Hibernate from running
+        // expensive O(N) dirty-checks across thousands of entities before
+        // intermediate reads.
+        session.setHibernateFlushMode(FlushMode.COMMIT);
+
+        int batchSize = 50;
+        for (int i = 0; i < incomingEntries.size(); i++) {
+            LedgerEntry entry = incomingEntries.get(i);
+            entry.setStatus("PENDING");
+
+            // Because of SEQUENCE + allocationSize=50,
+            // no INSERT hits the database yet.
+            em.persist(entry);
+
+            if (i > 0 && i % batchSize == 0) {
+                // Step 2
+                // Explicit flush pushes the 50 queued INSERTs
+                // in a single JDBC batch.
+                em.flush();
+
+                // Step 3
+                // Clear detaches managed entities to prevent OOM and
+                // keep dirty-checking fast.
+                // Calling clear() without flush() here would
+                // silently drop all 50 rows!
+                em.clear();
+            }
+        }
+
+        // Step 4
+        // Flush remaining tail entries (< 50) before
+        // executing a bulk JPQL update.
+        // Bulk JPQL bypasses the Persistence Context.
+        // Without this flush, tail rows
+        // wouldn't exist in the database yet and would
+        // be missed by the UPDATE.
+        em.flush();
+        em.clear();
+
+        // Step 5
+        // Bulk JPQL mutation: updates rows directly in the database,
+        // leaving the Persistence Context stale.
+        em.createQuery(
+                "UPDATE LedgerEntry l SET l.status = 'SETTLED' " +
+                "WHERE l.accountCode = :acc AND l.status = 'PENDING'")
+            .setParameter("acc", targetAccount)
+            .executeUpdate();
+
+        // Step 6
+        // Stage a new adjustment entry in memory (still in COMMIT flush mode).
+        LedgerEntry feeEntry = new LedgerEntry();
+        feeEntry.setAccountCode(targetAccount);
+        feeEntry.setAmount(new BigDecimal("-5.00"));
+        feeEntry.setStatus("SETTLED");
+        em.persist(feeEntry);
+
+        // Step 7
+        // Native SQL Query with Hibernate Session:
+        // Because we unwrapped Hibernate's native
+        // Session in COMMIT mode, Hibernate will NOT
+        // auto-flush `feeEntry` before a native SQL query
+        // unless we explicitly register the
+        // affected entity class (query space) AND restore AUTO mode.
+        session.setHibernateFlushMode(FlushMode.AUTO);
+
+        BigDecimal totalSettled = session.createNativeQuery(
+                "SELECT COALESCE(SUM(amount), 0) FROM ledger_entry " +
+                "WHERE account_code = :acc AND status = 'SETTLED'",
+                BigDecimal.class)
+            .setParameter("acc", targetAccount)
+            .addSynchronizedEntityClass(LedgerEntry.class)
+            // forces Hibernate to flush `feeEntry` first!
+            .getSingleResult();
+
+        return totalSettled;
+    }
+}
+```
+
+### Spring Boot Configuration for JDBC Batching
+
+To ensure Hibernate groups the flushed `EntityInsertAction`s into true JDBC batch statements rather than individual round-trips, configure the following properties in `application.properties`:
+
+```properties
+spring.jpa.properties.hibernate.jdbc.batch_size=50
+spring.jpa.properties.hibernate.order_inserts=true
+spring.jpa.properties.hibernate.order_updates=true
+```
