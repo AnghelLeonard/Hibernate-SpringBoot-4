@@ -1,114 +1,27 @@
----
+# Item 17: The Best Way to Publish Domain Events from JPA Entities
 
-# 📘 Summary of Item 20: *The Best Way to Publish Domain Events from Aggregate Roots*
+## Overview
+* Spring Data's `AbstractAggregateRoot` (or `@DomainEvents` and `@AfterDomainEventPublication`) lets entities register domain events that are automatically published when a Spring Data repository `save()` method commits.
+* *(Note: In strict DDD, keep domain aggregates separate from persistence `@Entity` classes if strict decoupling is required.)*
 
-## 🎯 **Core Idea**
-The item explains how **Spring Data** supports publishing **domain events** directly from **aggregate roots** in a Domain-Driven Design (DDD) application. It shows best practices, pitfalls, and performance considerations when handling these events—especially when they involve long-running tasks or database writes.
+## Transaction & Connection Pool Pitfalls
+* By default, `@TransactionalEventListener` runs synchronously in `AFTER_COMMIT` on the caller thread. Although the transaction has committed, the database connection and Persistence Context remain open until resource cleanup, and any `save()` inside the listener will **not** issue an `UPDATE`.
+* Adding `@Transactional(propagation = Propagation.REQUIRES_NEW)` synchronously holds **two** database connections open simultaneously during slow tasks.
 
----
-
-# 🧩 Key Concepts
-
-## 🏷️ **1. Domain Events in Spring Data**
-- Aggregate roots can publish domain events using:
-  - `@DomainEvents` — exposes events to be published.
-  - `@AfterDomainEventPublication` — clears events after publishing.
-- Spring provides `AbstractAggregateRoot` to simplify event registration via `registerEvent()`.
-
----
-
-## 📚 **2. Example Scenario**
-A **BookReview** entity:
-- Is saved with status `CHECK`.
-- Registers a `CheckReviewEvent`.
-- After saving, Spring publishes the event.
-- An event handler checks grammar/content and updates the review status to `ACCEPT` or `REJECT`.
-
----
-
-# ⚙️ Transaction Behavior & Pitfalls
-
-## ⏳ **Synchronous Execution Problems**
-When the event handler:
-- Runs **after commit** (`AFTER_COMMIT`),  
-- And performs **database writes**,  
-→ The write **does not occur**, because the original transaction is already closed.
-
-### Why?
-- The persistence context is still open, but **no new commit** can occur.
-- Long-running tasks (e.g., simulated here via `Thread.sleep(40000)`) keep connections busy.
-
----
-
-# 🔧 Fixing Transaction Issues
-
-## ✔️ **Solution: Use `Propagation.REQUIRES_NEW`**
-Annotating the event handler with:
+## Recommended Pattern (`@Async` + `REQUIRES_NEW`)
+* Enable `@EnableAsync` and annotate the listener with `@Async`, `@TransactionalEventListener`, and `@Transactional(propagation = Propagation.REQUIRES_NEW)` (along with lazy connection acquisition) so the caller returns immediately and the background worker acquires a connection only when writing.
 
 ```java
+@Async
 @TransactionalEventListener
 @Transactional(propagation = Propagation.REQUIRES_NEW)
+public void handleCheckReviewEvent(CheckReviewEvent event) {
+    // Runs on a separate worker thread after the parent transaction commits
+}
 ```
 
-forces Spring to:
-- Suspend the original transaction,
-- Start a **new** one for the event handler,
-- Allow database updates to commit properly.
-
-### Drawback:
-- Two database connections remain open → **performance penalty**.
-
----
-
-# 🚀 Asynchronous Execution (Recommended)
-
-## ✔️ Best Approach
-Use:
-- `@EnableAsync`
-- `@Async`
-- `@Transactional(propagation = REQUIRES_NEW)`
-
-### Benefits:
-- The main request returns immediately.
-- The event handler runs in a separate thread.
-- Only one DB connection is held at a time.
-- Long-running tasks no longer block the user.
-
----
-
-# 📉 Performance Considerations
-
-## Avoid long-running transactions because:
-- They hold DB connections.
-- They reduce scalability.
-- They conflict with MVCC principles.
-
----
-
-# 🧠 Guidelines for Choosing Event Handling Strategy
-
-## **Asynchronous Execution**
-Use when tasks are slow or independent:
-- If no DB operations → no `@Transactional`.
-- If DB reads only → `@Transactional(readOnly = true, REQUIRES_NEW)`.
-- If DB writes → `@Transactional(REQUIRES_NEW)`.
-- Avoid async in `BEFORE_COMMIT`.
-
-## **Synchronous Execution**
-Use only when necessary:
-- `BEFORE_COMMIT` → OK for quick tasks that must run before commit.
-- `AFTER_COMPLETION` → OK for quick tasks without DB writes.
-
----
-
-# ⚠️ Caveats of Spring Domain Events
-- Work only with **Spring Data repositories**.
-- Events fire **only when `save()` is called**.
-- If event publication fails, handlers are **not notified**.
-- Consider alternatives:
-  - JPA callbacks
-  - Observer pattern
-  - Hibernate `@Formula`
-  - Custom event infrastructure
-
----
+## Key Guidelines
+* **Async non-DB tasks:** Omit `@Transactional` completely.
+* **Async read-only DB tasks:** Use `@Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)`.
+* **Never use `@Async` with `BEFORE_COMMIT`:** Execution is not guaranteed to finish before the parent transaction commits.
+* **Explicit `save()` required:** Events only publish when a Spring Data repository saving method is called.
