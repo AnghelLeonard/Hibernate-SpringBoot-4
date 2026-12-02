@@ -1,106 +1,29 @@
----
+# Item 28: How to Efficiently Fetch Spring Projections Including `*-to-One` Associations
 
-# 📘 Summary of Item 28: *Efficiently Fetching Spring Projections with x-to-One Associations*
+## Overview
+When projecting fields across a `*-to-One` relationship (e.g., `Book` -> `Author`), choosing the right projection structure determines whether Hibernate fetches extra columns or populates the Persistence Context.
 
-This item analyzes **four different ways** to fetch DTO-style data in Spring Data JPA when dealing with a `@ManyToOne` (or generally *-to-one) 
-association—specifically `Book` → `Author`.  The goal is to fetch **book title + book rank + author name + author genre** efficiently.
+## Comparison of Approaches
+| Approach | SQL Columns Fetched | Persistence Context | Structure Preserved? |
+| :--- | :--- | :--- | :--- |
+| **Nested Closed Projection** | **All** columns of associated entity (`Author`) | Populated (`READ_ONLY`) | Yes (nested JSON) |
+| **Simple Closed Projection** | **Only** requested columns | Bypassed (empty) | No (flat) |
+| **Simple Open Projection (`@Value`)** | **Only** requested columns | Bypassed (empty) | Yes (via mapper bean) |
+| **Java Record (Constructor / Custom)** | **Only** requested columns | Bypassed (empty) | Yes (nested records) |
 
----
-
-## 🎯 The Four Approaches Compared
-
-### **1. Nested Closed Projection (interface-based nested DTO)**  
-**Example:**  
+## Recommended Java Record Pattern
 ```java
-public interface BookDto {
-  String getTitle();
-  Integer getRank();
-  AuthorDto getAuthor();
-  interface AuthorDto {
-    String getName();
-    String getGenre();
-  }
+public record RecordBookSummary(String title, Integer rank, RecordAuthorSummary author) {
+    public record RecordAuthorSummary(String name, String genre) {}
+
+    public RecordBookSummary(String title, Integer rank, String name, String genre) {
+        this(title, rank, new RecordAuthorSummary(name, genre));
+    }
 }
+
+@Query("""
+    SELECT b.title AS title, b.rank AS rank, a.name AS name, a.genre AS genre
+    FROM Book b LEFT JOIN b.author a
+    """)
+List<RecordBookSummary> findByViaQueryRecordDto();
 ```
-
-**Pros**
-- Very easy to implement  
-- Maintains object structure (Book → Author)
-
-**Cons**
-- SQL fetches *all* author columns (id, age, etc.)  
-- Persistence Context loads read-only Author entities  
-- More memory usage + GC overhead  
-- Slower than raw projections
-
-**SQL:**  
-Fetches unnecessary columns → inefficient.
-
----
-
-### **2. Simple Closed Projection (flat DTO)**  
-**Example:**  
-```java
-public interface SimpleBookDto {
-  String getTitle();
-  Integer getRank();
-  String getName();
-  String getGenre();
-}
-```
-
-**Pros**
-- SQL fetches *only* required columns  
-- Persistence Context is **empty** (no entities loaded)  
-- Fastest among structured projections
-
-**Cons**
-- Flat structure (no nested Author object)  
-- You may need to reshape data manually
-
-**SQL:**  
-Exactly the requested columns → very efficient.
-
----
-
-### **3. Raw Data (List<Object[]>)**  
-**Example:**  
-```java
-List<Object[]> findByViaQueryArrayOfObjects();
-```
-
-**Pros**
-- Fastest possible  
-- Zero overhead  
-- No Persistence Context usage
-
-**Cons**
-- No type safety  
-- No structure  
-- Requires manual mapping
-
-This is the **performance winner**, but least convenient.
-
----
-
-### **4. Simple Open Projection (virtual properties via SpEL)**  
-**Example:**  
-```java
-public interface VirtualBookDto {
-  String getTitle();
-  Integer getRank();
-  @Value("#{ @authorMapper.buildAuthorDto(target.name, target.genre) }")
-  AuthorClassDto getAuthor();
-}
-```
-
-**Pros**
-- Maintains nested structure  
-- Still fetches only needed columns  
-- No Persistence Context usage
-
-**Cons**
-- Requires extra mapper class  
-- SpEL + reflection overhead may be slow
-
----
