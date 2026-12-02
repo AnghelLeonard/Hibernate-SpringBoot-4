@@ -1,116 +1,32 @@
----
+# Item 21: How to Use Direct Fetching
 
-# 📘 Summary of Item 21: *How to Use Direct Fetching*
+## Overview
+**Direct fetching** (fetching by primary key) is the preferred approach when an entity's ID is known and its lazy associations will not be navigated in the current Persistence Context.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Lookup Order
+When calling `findById()`, `EntityManager.find()`, or `Session.find()`, Hibernate searches strictly in this order:
+1. **Current Persistence Context** (First-Level Cache)
+2. **Second-Level Cache** (if configured)
+3. **Database** (`SELECT` query)
 
----
+## Session-Level Repeatable Reads
+* **Direct Fetching (`findById()` / `find()`):** Returns the cached managed entity from the Persistence Context without issuing a database query.
+* **Explicit Entity Queries (JPQL / Native SQL):** Executes a `SELECT` against the database, ignores the returned snapshot if the entity ID is already in the Persistence Context, and returns the existing managed instance to preserve object identity.
+* **Scalar / DTO Projections:** Bypass the First-Level Cache completely and always return the latest committed database state (under `READ_COMMITTED`).
+* **Forcing a Reload:** Use `EntityManager.refresh(entity)` to overwrite the Persistence Context state with the latest database values.
 
-# 🔍 Key Concepts
+## Fetching Multiple Entities by ID
+* **Spring Data:** `findAllById(Iterable<ID>)` generates a single `WHERE id IN (...)` query.
+* **Hibernate 7.2+ API:** `Session.findMultiple(Class<E>, List<?>, FindOption...)` supports batching (`@BatchSize`) and optional Persistence Context inspection (`SessionCheckMode.ENABLED`).
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
-
+## Example
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Transactional(readOnly = true)
+public void directFetching() {
+    // Hits the database once and caches in Persistence Context
+    Optional<Author> resultSD = authorRepository.findById(1L);
+
+    // Served directly from Persistence Context (0 extra SELECTs)
+    Author resultEM = entityManager.find(Author.class, 1L);
+}
 ```
-
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
-
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
-
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
-
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `findMultiple()` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
