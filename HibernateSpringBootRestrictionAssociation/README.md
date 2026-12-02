@@ -1,72 +1,38 @@
----
+# Item 7: How to Filter Associations via a Hibernate-Specific `@SQLRestriction` Annotation
 
-# 📘 Summary of Item 10: *How to Filter Associations via a Hibernate-Specific @SQLRestriction Annotation*
+## Overview
+* Replaces the deprecated `@Where` annotation (and `@WhereJoinTable` is replaced by `@SQLJoinTableRestriction` in Hibernate 6.3) to statically filter entities or associations via a hardcoded SQL `WHERE` clause.
+* Supports dialect-specific overrides via `DialectOverride.SQLRestriction`.
 
-## 🎯 Core Idea
-Hibernate’s older filtering annotations like `@Where` and `@WhereJoinTable` are deprecated. The recommended modern replacement is `@SQLRestriction` (and `@SQLJoinTableRestriction` for join tables). These annotations let you append fixed SQL `WHERE` clauses to association queries.
+## When to Use
+* Ideal for static filtering (e.g., soft deletes or splitting active vs. discontinued items) when `JOIN FETCH WHERE` or `@NamedEntityGraph` is not suitable.
 
-However, they are **always applied**, **cannot be disabled**, and **cannot accept parameters**, making them less flexible than filters or `JOIN FETCH WHERE`.
+## Limitations & Trade-offs
+* **Static & Global:** Always applied and cannot be disabled or parameterized. For dynamic filtering, use `@FilterDef`/`@Filter` or Spring Data `Specification`.
+* **Lazy Fetching Overhead:** Triggers a separate `SELECT` query per filtered collection after fetching the parent entity. Prefer `JOIN FETCH WHERE` if you need parent and child entities in a single query.
 
----
+## Example
 
-## 🧩 When to Use `@SQLRestriction`
-Use it **only when**:
-- `JOIN FETCH WHERE` is not suitable, and
-- `@NamedEntityGraph` doesn’t fit your use case.
+```java
+@Entity
+public class Author implements Serializable {
+    private static final long serialVersionUID = 1L;
 
-It can also be useful for **soft delete** implementations.
+    @Id
+    private Long id;
+    private String name;
+    private String genre;
+    private Integer age;
 
----
+    @OneToMany(cascade = CascadeType.ALL, mappedBy = "author", orphanRemoval = true)
+    private List<Book> books = new ArrayList<>();
 
-## 📚 Example Scenario
-The item uses an `Author` entity with a bidirectional lazy `@OneToMany` association to `Book`.
+    @OneToMany(cascade = CascadeType.ALL, mappedBy = "author", orphanRemoval = true)
+    @SQLRestriction("discontinued = false")
+    private List<Book> availableBooks = new ArrayList<>();
 
-The goal is to lazily fetch:
-- All books
-- Books priced **≤ $20**
-- Books priced **> $20**
-
-### Implementation
-The `Author` entity defines three lists:
-- `books` — all books
-- `cheapBooks` — `@SQLRestriction("price <= 20")`
-- `restOfBooks` — `@SQLRestriction("price > 20")`
-
-Hibernate automatically appends these restrictions to the SQL queries when the corresponding getter is accessed.
-
----
-
-## 🛠️ Example Queries Triggered
-### Fetch cheap books:
-```sql
-WHERE cb1_0.author_id=? AND (cb1_0.price <= 20)
+    @OneToMany(cascade = CascadeType.ALL, mappedBy = "author", orphanRemoval = true)
+    @SQLRestriction("discontinued = true")
+    private List<Book> notAvailableBooks = new ArrayList<>();
+}
 ```
-
-### Fetch expensive books:
-```sql
-WHERE rob1_0.author_id=? AND (rob1_0.price > 20)
-```
-
-These are **lazy-loaded**, meaning they run in separate SELECTs after the author is fetched.
-
----
-
-## ⚠️ Limitations of `@SQLRestriction`
-- Always applied (no dynamic enabling/disabling)
-- Cannot accept parameters
-- Not suitable when you need to fetch parent + filtered children in a **single SELECT**
-- Less flexible than Hibernate filters
-
----
-
-## ✅ Better Alternative in Many Cases
-`JOIN FETCH WHERE` is often superior because:
-- It fetches parent + filtered children in one query
-- It allows **parameter binding** (e.g., dynamic price thresholds)
-
----
-
-## 🧠 Bottom Line
-`@SQLRestriction` is a simple, static way to filter associations at the SQL level. It’s useful for fixed, always-on filters (like soft deletes or static price categories), but not for dynamic or parameterized filtering.
-
----
