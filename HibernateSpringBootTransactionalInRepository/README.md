@@ -1,116 +1,77 @@
----
+# Item 75: Why and How to Use `@Transactional` in a Repository Interface
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+Properly scoping transactions in the data access layer directly dictates Online Transaction Processing (OLTP) throughput (Transactions Per Second) and latency. Because database connections and row-level locks are finite resources, holding transactions open across non-database logic degrades concurrency and performance.
 
 ---
 
-# 🔍 Key Concepts
+## 1. Default Transactional Behavior in Spring Data JPA
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
+While built-in methods inherited from `SimpleJpaRepository` (such as `findById()`, `findAll()`, `save()`, and `delete()`) carry default `@Transactional` configurations, **user-defined derived queries and `@Query` methods on repository interfaces are non-transactional by default**:
 
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
+* **Read queries (`SELECT`):** Run without an explicit Spring transaction boundary, falling back to driver/pool auto-commit behavior or leaving connections in an unmanaged state that requires defensive pool rollbacks.
+* **Modifying queries (`@Modifying` `UPDATE` / `DELETE`):** Throw `InvalidDataAccessApiUsageException` / `jakarta.persistence.TransactionRequiredException` if invoked without an active transaction.
+* **Multiple repository calls in an unannotated service method:** Execute in separate physical transactions and separate Persistence Contexts, losing ACID unit-of-work guarantees and triggering extra round trips (e.g., `findById()` followed by `save()` executes two `SELECT`s and one `UPDATE` across two transactions).
 
 ---
 
-# 🛠️ Ways to Fetch by ID
+## 2. Recommended Repository Interface Pattern
 
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+Follow the same pattern `SimpleJpaRepository` uses internally: declare `@Transactional(readOnly = true)` at the repository interface level and override it with plain `@Transactional` on data-modifying methods.
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Repository
+@Transactional(readOnly = true)
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+
+    @Query("SELECT a FROM Author a WHERE a.name = ?1")
+    Author fetchByName(String name);
+
+    @Transactional
+    @Modifying
+    @Query("DELETE FROM Author a WHERE a.genre <> ?1")
+    int deleteByNeGenre(String genre);
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
-
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
-
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+### How Propagation Interacts with the Service Layer
+* **Single repository call from a non-transactional service method:** The transaction starts and commits strictly around that single SQL statement, preventing idle connection retention during slow service logic.
+* **Multiple repository calls inside a `@Transactional` service method:** Under the default `Propagation.REQUIRED`, repository methods seamlessly join the existing service-level transaction and share the same `EntityManager` and database connection (`Participating in existing transaction`).
 
 ---
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## 3. Anti-Patterns and Refactoring Strategies
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+### Avoid `@Transactional` on Controllers or Entire Service Classes
+Never annotate `@Controller` / `@RestController` classes (or blindly annotate service classes) with `@Transactional`. HTTP parsing, validation, and JSON serialization keep the transaction and connection open for the entire request lifecycle.
 
----
+### Avoid Interleaving Slow Logic Inside Transactions
+Do not wrap slow I/O, remote calls, or heavy computations inside a `@Transactional` boundary:
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
+```java
+// Anti-pattern: holds a database connection open across remote calls and I/O
+@Transactional
+public void process() {
+    loadData();
+    performBusinessRules();
+    callRemoteService();
+    generatePdf();
+    sendEmail();
+    updateDatabase();
+}
+```
 
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+### Common Refactoring Scenarios
 
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
+| Scenario | Recommended Approach |
+| :--- | :--- |
+| **Non-DB validation/work followed by `save()`** | Execute non-DB work *before* calling the repository `save()` method so no transaction is opened if an exception occurs. |
+| **Cascading parent-child inserts (`CascadeType.ALL`)** | Calling `fooRepository.save(foo)` already executes all cascaded `INSERT`s within a single transaction; no extra service-level `@Transactional` is needed solely for the cascade. |
+| **`SELECT` -> Long-Running Task -> `UPDATE`** | Drop the overarching `@Transactional` to allow two short transactions separated by the slow task, and protect against lost updates using `@Version` Optimistic Locking. |
 
 ---
 
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
+## Key Takeaways
 
----
+1. Annotate repository interfaces with `@Transactional(readOnly = true)` and override modifying `@Query` methods with `@Transactional`.
+2. Combine this with delayed connection acquisition (`spring.datasource.hikari.auto-commit=false`).
+3. Reserve service-method `@Transactional` annotations strictly for multi-statement ACID units of work, keeping non-database processing outside transaction boundaries.
