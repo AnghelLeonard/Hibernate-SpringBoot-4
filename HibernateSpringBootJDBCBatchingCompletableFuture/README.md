@@ -1,41 +1,51 @@
-## **Summary of Item 41: How to Fetch All Left Entities**
+# Item 60: How to Batch Plain SQL with `JdbcTemplate` Concurrently
 
-**Core idea:**  
-When you have a **bidirectional lazy `@OneToMany` association** (e.g., `Author` → `Book`), you often want to fetch **all left-side entities** (all Authors) **and** their associated collections (Books) **in a single query** — without losing left-side rows that have no children.
-
-### **Why JOIN FETCH alone is not enough**
-- `JOIN FETCH` becomes an **INNER JOIN**, so it **excludes** left-side entities that have no associated children.
-- Example: Authors with zero books would be missing.
-
-### **Why LEFT JOIN alone is not enough**
-- `LEFT JOIN` keeps all left-side rows, but **does not fetch collections** in the same SELECT when using JPA/Hibernate.
-
-### **The solution: `LEFT JOIN FETCH`**
-This combines the benefits of both:
-- Keeps **all left-side entities** (like `LEFT JOIN`)
-- Fetches **lazy collections** in the same query (like `JOIN FETCH`)
-
-### **Repository examples**
-
-#### **AuthorRepository**
-```java
-@Query("SELECT a FROM Author a LEFT JOIN FETCH a.books")
-List<Author> fetchAuthorWithBooks();
-```
-Generated SQL includes:
-```
-LEFT JOIN book b1_0 ON a1_0.id=b1_0.author_id
-```
-
-#### **BookRepository**
-```java
-@Query("SELECT b FROM Book b LEFT JOIN FETCH b.author")
-List<Book> fetchBookWithAuthor();
-```
-Also produces a `LEFT OUTER JOIN`.
-
-### **Outcome**
-- You can fetch **all Authors**, including those without Books, **with their collections initialized**.
-- Same applies in reverse for Books → Author.
+When entity state management is unnecessary (e.g., importing raw JSON lines from a file), plain JDBC batching via `JdbcTemplate#batchUpdate()` avoids JPA Persistence Context overhead.
 
 ---
+
+## `JdbcTemplate` Batching Implementation
+
+Example inserting JSON lines into a PostgreSQL `jsonb` column:
+
+```java
+@Component
+public class JdbcBatching {
+
+    private static final String SQL_INSERT = "INSERT INTO lots (lot) VALUES (?::jsonb)";
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public JdbcBatching(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void executeBatch(List<String> jsonList) {
+        jdbcTemplate.batchUpdate(SQL_INSERT, new BatchPreparedStatementSetter() {
+            @Override
+            public void setValues(PreparedStatement pStmt, int i) throws SQLException {
+                String jsonLine = jsonList.get(i);
+                pStmt.setString(1, jsonLine);
+            }
+
+            @Override
+            public int getBatchSize() {
+                return jsonList.size();
+            }
+        });
+    }
+}
+```
+
+---
+
+## Scaling & Native Database Alternatives
+
+* **Chunking & Concurrency:** For large datasets (e.g., 200,000+ rows), split the input into smaller chunks (e.g., 30–100 items per batch) and execute `executeBatch()` concurrently via `CompletableFuture` or Virtual Threads (using a `Semaphore` bounded to your connection pool size) to avoid long-running transactions.
+* **Database Bulk Loaders:** Before building application-level batching for millions of records, consider native database bulk-loading utilities, which bypass network and SQL-parsing overhead:
+  * **PostgreSQL:** `COPY table_name FROM 'filename' WITH (FORMAT CSV);`
+  * **MySQL:** `LOAD DATA INFILE`
+  * **SQL Server:** `BULK INSERT` or `BCP` (Bulk Copy Program)
+  * **Oracle:** `SQL*Loader` or External Tables
+* **Enterprise Workflows:** For complex pipelines requiring job restarts, chunk metrics, and skip/retry logic, use **Spring Batch**.
