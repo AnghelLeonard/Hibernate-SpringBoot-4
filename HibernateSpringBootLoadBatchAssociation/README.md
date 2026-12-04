@@ -1,6 +1,6 @@
 # Item 64: How to Fetch Associations in Batches
 
-Before using Hibernate's `@BatchSize` annotation to mitigate the **N+1 query problem**, consider whether `JOIN FETCH` (Item 39), `@NamedEntityGraph` (Item 7), or SQL `JOIN` (Item 43) better fits your use case. When lazy loading in batches is appropriate, `@BatchSize` can be applied at either the **collection level** or the **entity/class level**.
+Before using Hibernate's `@BatchSize` annotation to mitigate the **N+1 query problem**, consider whether `JOIN FETCH`, `@NamedEntityGraph`, or SQL `JOIN` better fits your use case. When lazy loading in batches is appropriate, `@BatchSize` can be applied at either the **collection level** or the **entity/class level**.
 
 ---
 
