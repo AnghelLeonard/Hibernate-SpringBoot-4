@@ -10,8 +10,7 @@ When you only need a read-only subset of columns from a parent entity and its `@
 @Entity
 public class ShoppingCart implements Serializable {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Id   
     private Long id;
 
     private String owner;
