@@ -7,6 +7,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 
 @SpringBootApplication
+// @EnableTransactionManagement(mode = AdviceMode.ASPECTJ) // with this setting, final and static can use @Transactional
 public class MainApplication {
 
     private final BookstoreService bookstoreService;
@@ -23,6 +24,8 @@ public class MainApplication {
     public ApplicationRunner init() {
         return args -> {
             bookstoreService.mainAuthor();
-        };
+            // bookstoreService.finalAuthor(); // works only with this setting
+                                               // @EnableTransactionManagement(mode = AdviceMode.ASPECTJ)
+        };   
     }
 }

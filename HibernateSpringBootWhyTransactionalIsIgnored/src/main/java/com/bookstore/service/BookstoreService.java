@@ -37,4 +37,13 @@ public class BookstoreService {
     private void notifyAuthor(Author author) {
         log.info(() -> "Saving author: " + author);
     }
+    
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public final long finalAuthor() {
+        Author author = new Author();
+        author.setId(7L);
+        
+        authorRepository.save(author);
+        return authorRepository.count();
+    }
 }
