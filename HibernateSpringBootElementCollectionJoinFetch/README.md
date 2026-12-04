@@ -15,7 +15,6 @@ Map the embeddable collection on the parent entity using `@ElementCollection` an
 public class ShoppingCart implements Serializable {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
     private String owner;
