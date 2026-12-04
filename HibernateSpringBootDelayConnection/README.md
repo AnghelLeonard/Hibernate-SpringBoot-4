@@ -1,67 +1,69 @@
----
+# Item 70: How to Delay Connection Acquisition Until It’s Really Needed
 
-# 📘 Summary of *Item 17: How to Clone Entities*
-
-This item explains practical techniques for cloning JPA/Hibernate entities. Particularly when working with relationships such as `@ManyToMany`. 
-It focuses on two scenarios.
+Hibernate can delay acquiring a physical database connection from the connection pool until the first SQL statement actually executes.
 
 ---
 
-## 🧩 1. Cloning the Parent Entity Only (and Reusing Children)
+## Why Connections Are Acquired Early by Default
 
-**Use case:**  
-You want to create a new `Author` who shares the same books as an existing author, but has different personal attributes (e.g., name, age).
+When a `@Transactional` method begins in a **resource-local** environment (single or multiple non-JTA data sources), Spring and Hibernate must ensure `autoCommit` is `false` so all statements execute atomically within a single transaction.
 
-**Approach:**  
-- Add a **copy constructor** to `Author` that copies only selected fields (e.g., `genre`) and **associates existing books** using `books.addAll()`.
-- Avoid using the helper method `addBook()` because it triggers extra `SELECT` statements due to bidirectional synchronization.
-- After cloning, set the new author’s specific fields (name, age) and save.
+* **Default Behavior:** Hibernate immediately pulls a connection from HikariCP at transaction start just to check and disable `autoCommit`.
+* **Performance Penalty:** If the service method runs slow non-database tasks (e.g., external API calls, file parsing, heavy calculations) before its first SQL query, that connection sits idle and unavailable to other threads (`active=1`).
 
-**Result:**  
-- Only the new `Author` is inserted.
-- No new `Book` rows are created.
-- A new set of entries is added to the join table `author_book`.
+> **Note:** In JTA environments, immediate acquisition does not occur because the JTA transaction manager handles `prepare` and `commit` calls.
 
 ---
 
-## 📚 2. Cloning the Parent *and* the Child Entities
+## How to Enable Delayed Connection Acquisition
 
-**Use case:**  
-You want to duplicate an author *and* create fresh copies of all their books.
+To prevent Hibernate from borrowing a connection early just to inspect `autoCommit`, disable auto-commit at the connection pool level and inform Hibernate:
 
-**Approach:**  
-- Add a copy constructor to `Book` that clones all its fields.
-- Modify the `Author` copy constructor to:
-  - Create new `Book` instances via `new Book(book)`
-  - Add them using `addBook()`, which synchronizes both sides of the relationship.
+1. **Disable auto-commit in HikariCP** (`application.properties`):
+   ```properties
+   spring.datasource.hikari.auto-commit=false
+   ```
+   Spring Boot auto-configuration detects this setting and automatically sets `hibernate.connection.provider_disables_autocommit=true` under the hood.
 
-**Result:**  
-- New `Author` and new `Book` rows are inserted.
-- New join-table entries link the cloned author to the cloned books.
+2. **Manual DataSource/EntityManagerFactory configuration:**
+   If you configure your `DataSource` or `EntityManagerFactory` manually, you must explicitly set both:
+   ```properties
+   spring.jpa.properties.hibernate.connection.provider_disables_autocommit=true
+   ```
+   > **Warning:** Setting `provider_disables_autocommit=true` without actually disabling `autoCommit` on your connection pool causes every SQL statement to run in auto-commit mode, breaking transaction atomicity.
 
 ---
 
-## 🔀 3. Combining Both Behaviors
-
-You can make cloning flexible by adding a boolean flag:
+## Execution Comparison
 
 ```java
-public Author(Author author, boolean cloneChildren)
+@Transactional
+public void doTimeConsumingTask() throws InterruptedException {
+    // Simulated non-database delay (40 seconds)
+    Thread.sleep(40000);
+
+    // Connection is acquired only at this point when enabled
+    Author author = authorRepository.findById(1L).get();
+    Thread.sleep(40000);
+    author.setAge(44);
+}
 ```
 
-- If `cloneChildren == false`: reuse existing books (`addAll`)
-- If `cloneChildren == true`: deep-clone each book
+| Stage | Without Delay | With Delay (`auto-commit=false`) |
+| :--- | :--- | :--- |
+| Transaction starts | Connection acquired immediately (`active=1`) | No connection acquired (`active=0`) |
+| During 40s pre-SQL sleep | Connection held idle (`active=1`) | Connection remains in pool (`idle=10/10`) |
+| First SQL (`findById`) runs | Reuses held connection | Connection acquired on demand (`active=1`) |
 
-This allows the service layer to choose the cloning strategy dynamically.
-
----
-
-## 🧠 Key Takeaways
-
-- **Copy constructors** give fine-grained control over what gets cloned.
-- **Shallow cloning** (reusing children) avoids unnecessary inserts and is often sufficient.
-- **Deep cloning** is useful when you need independent copies of child entities.
-- **Avoid extra SELECTs** by using `addAll()` instead of helper methods when you don’t need bidirectional synchronization.
-- The examples use `IDENTITY` generation, so unsaved entities show `null` IDs until persisted.
+### Edge Cases & Best Practices
+* **Primary Key Generation on Save:** Calling `repository.save(entity)` as the first DB call will trigger immediate connection acquisition if using `GenerationType.IDENTITY` (must run `INSERT` immediately) or when `GenerationType.SEQUENCE` needs to fetch `SELECT nextval(...)`.
+* **Architectural Best Practice:** Even with delayed acquisition enabled, decouple heavy non-database work into non-transactional methods and keep `@Transactional` boundaries strictly around database operations.
 
 ---
+
+## Why to Avoid `DELAYED_ACQUISITION_AND_RELEASE_AFTER_TRANSACTION`
+
+Configuring `spring.jpa.properties.hibernate.connection.handling_mode=DELAYED_ACQUISITION_AND_RELEASE_AFTER_TRANSACTION` bypasses Spring's declarative connection setup window:
+
+* Declarative attributes like `@Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE)` are **silently ignored** at the JDBC driver level because the physical connection is pulled after Spring's transaction setup phase has passed.
+* If you need lazy connection acquisition alongside declarative `readOnly` or isolation flags, use Spring's `LazyConnectionDataSourceProxy` instead.
