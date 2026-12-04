@@ -1,116 +1,63 @@
----
+# Item 72: Why Spring Ignores `@Transactional`
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+Spring manages `@Transactional` boundaries using runtime proxies (`AdviceMode.PROXY`, typically CGLIB subclasses in Spring Boot) that intercept external method calls via `TransactionInterceptor`.
 
 ---
 
-# 🔍 Key Concepts
+## 6 Reasons Spring Ignores `@Transactional` or Rollbacks
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
+1. **Self-Invocation (Same-Class Calls):**
+   Calling a `@Transactional` method from another method inside the same bean bypasses the Spring proxy and invokes `this.method()` directly.
+2. **Non-Public Visibility:**
+   Placing `@Transactional` on `private`, `protected`, or package-private methods is silently ignored by default proxy interception. Always use `public` methods.
+3. **`final` or `static` Methods:**
+   CGLIB proxies work by subclassing your bean at runtime. Because `final` and `static` methods cannot be overridden in Java, the proxy cannot apply transaction advice (unless using AspectJ weaving via `@EnableTransactionManagement(mode = AdviceMode.ASPECTJ)`).
+4. **Manual Instantiation (`new`):**
+   Objects created with `new MyService()` are not Spring-managed beans and have no transaction proxy wrapping them.
+5. **Swallowing Runtime Exceptions:**
+   Catching a `RuntimeException` inside a `try-catch` block without rethrowing it prevents `TransactionInterceptor` from detecting the failure, causing Spring to commit the transaction.
+6. **Unconfigured Checked Exceptions:**
+   By default, Spring only rolls back on unchecked exceptions (`RuntimeException` and `Error`). Checked exceptions commit unless explicitly configured via `@Transactional(rollbackFor = IOException.class)`.
 
 ---
 
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
+## Fixing Self-Invocation
 
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+Move the transactional method into a dedicated Spring bean and declare it `public`:
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Service
+public class AuthorService {
+    private final AuthorRepository authorRepository;
+
+    public AuthorService(AuthorRepository authorRepository) {
+        this.authorRepository = authorRepository;
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public long persistAuthor(Author author) {
+        authorRepository.save(author);
+        return authorRepository.count();
+    }
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+```java
+@Service
+public class BookstoreService {
+    private final AuthorService authorService;
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+    public BookstoreService(AuthorService authorService) {
+        this.authorService = authorService;
+    }
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+    public void mainAuthor() {
+        Author author = new Author();
+        authorService.persistAuthor(author); // Routed through Spring proxy
+        notifyAuthor(author);
+    }
+}
+```
 
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+### Additional Transactional Pitfalls to Monitor
+Even when `@Transactional` is active, watch for misconfigured propagation levels, `LazyInitializationException`, N+1 queries, long-running transactions, OSIV side effects, and modifying detached entities.
