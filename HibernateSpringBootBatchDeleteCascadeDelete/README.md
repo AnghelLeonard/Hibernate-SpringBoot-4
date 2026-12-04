@@ -1,41 +1,85 @@
-## **Summary of Item 41: How to Fetch All Left Entities**
+# Item 62: How to Efficiently Batch Deletes (No Associations)
 
-**Core idea:**  
-When you have a **bidirectional lazy `@OneToMany` association** (e.g., `Author` → `Book`), you often want to fetch **all left-side entities** (all Authors) **and** their associated collections (Books) **in a single query** — without losing left-side rows that have no children.
+To enable delete batching for standalone entities (such as `Author` without associations), configure the batch size and versioned data settings:
 
-### **Why JOIN FETCH alone is not enough**
-- `JOIN FETCH` becomes an **INNER JOIN**, so it **excludes** left-side entities that have no associated children.
-- Example: Authors with zero books would be missing.
-
-### **Why LEFT JOIN alone is not enough**
-- `LEFT JOIN` keeps all left-side rows, but **does not fetch collections** in the same SELECT when using JPA/Hibernate.
-
-### **The solution: `LEFT JOIN FETCH`**
-This combines the benefits of both:
-- Keeps **all left-side entities** (like `LEFT JOIN`)
-- Fetches **lazy collections** in the same query (like `JOIN FETCH`)
-
-### **Repository examples**
-
-#### **AuthorRepository**
-```java
-@Query("SELECT a FROM Author a LEFT JOIN FETCH a.books")
-List<Author> fetchAuthorWithBooks();
+```properties
+spring.jpa.properties.hibernate.jdbc.batch_size=30
+spring.jpa.properties.hibernate.jdbc.batch_versioned_data=true
 ```
-Generated SQL includes:
-```
-LEFT JOIN book b1_0 ON a1_0.id=b1_0.author_id
-```
-
-#### **BookRepository**
-```java
-@Query("SELECT b FROM Book b LEFT JOIN FETCH b.author")
-List<Book> fetchBookWithAuthor();
-```
-Also produces a `LEFT OUTER JOIN`.
-
-### **Outcome**
-- You can fetch **all Authors**, including those without Books, **with their collections initialized**.
-- Same applies in reverse for Books → Author.
 
 ---
+
+## 1. Built-In `deleteAllInBatch()` (Bulk Operation — No JDBC Batching)
+
+`deleteAllInBatch()` executes a single bulk SQL `DELETE` statement rather than JDBC batching:
+
+```java
+public void deleteAuthorsViaDeleteAllInBatch() {
+    authorRepository.deleteAllInBatch();
+}
+```
+
+Generated SQL:
+
+```sql
+DELETE FROM author a1_0
+```
+
+### Characteristics
+- **Performance:** Very fast for deleting all rows (single database round trip).
+- **No JDBC Batching:** `Batch: False` in JDBC logs.
+- **No Optimistic Locking:** Ignores `@Version`.
+- **Persistence Context & Callbacks:** Does not synchronize the Persistence Context or trigger `@PreRemove` / `@PostRemove` callbacks. Flush before and clear/close after if entities are already loaded in memory.
+- **Variants:** `deleteAllInBatch(Iterable<T>)` and `deleteAllByIdInBatch(Iterable<ID>)` also avoid JDBC batching, generating a single `DELETE ... WHERE id IN (...)` statement.
+
+---
+
+## 2. Built-In `deleteAll()` Methods (Uses JDBC Batching)
+
+Calling `deleteAll(Iterable<? extends T> entities)` relies on `EntityManager.remove()` under the hood, which enables JDBC batching and keeps the Persistence Context synchronized:
+
+```java
+@Transactional
+public void deleteAuthorsViaDeleteAll() {
+    List<Author> authors = authorRepository.findByAgeLessThan(60);
+    authorRepository.deleteAll(authors);
+}
+```
+
+Generated SQL (executed in JDBC batches of size 30):
+
+```sql
+DELETE FROM author WHERE id = ? AND version = ?
+```
+
+### Characteristics
+- **JDBC Batching Active:** Groups `DELETE` statements according to `hibernate.jdbc.batch_size`.
+- **Optimistic Locking Active:** Includes `version = ?` in the `WHERE` clause to prevent lost updates.
+- **Persistence Context Synced:** Transitions each entity state from `managed` to `removed`.
+- **Variants:** `deleteAllById(Iterable<? extends ID>)` and parameterless `deleteAll()` (which calls `findAll()` first) also use JDBC batching.
+
+---
+
+## 3. Built-In `delete(T entity)` Method (Uses JDBC Batching)
+
+Iterating over a collection and calling `delete(T entity)` produces the exact same batched behavior as `deleteAll(Iterable)`:
+
+```java
+@Transactional
+public void deleteAuthorsViaDelete() {
+    List<Author> authors = authorRepository.findByAgeLessThan(60);
+    authors.forEach(authorRepository::delete);
+}
+```
+
+> **Note:** `deleteById(ID id)` invokes `findById()` followed by `delete()`.
+
+---
+
+## Summary Comparison
+
+| Method | Uses JDBC Batching? | Honors `@Version`? | Syncs Persistence Context? | Best Use Case |
+| :--- | :---: | :---: | :---: | :--- |
+| `deleteAllInBatch()` | No (Single SQL) | No | No | Deleting all records in a table quickly |
+| `deleteAllInBatch(Iterable)` | No (`IN` clause) | No | No | Fast bulk deletion by IDs without locking checks |
+| `deleteAll(Iterable)` / `delete()` | **Yes** | **Yes** | **Yes** | Deleting subsets of entities with optimistic locking |
