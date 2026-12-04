@@ -1,64 +1,95 @@
+# Item 69: How to Merge Entity Collections
+
+## Overview
+When a collection of child entities (e.g., `List<Book>`) is modified while **detached** from its parent entity (`Author`), naively calling `author.setBooks(detachedBooks)` on a managed parent fails, while detaching and merging the entire parent triggers an extra `SELECT` query.
+
+By fetching the parent and its children via `JOIN FETCH` and performing a **three-step manual merge**, you can synchronize additions, updates, and removals in the minimum number of SQL statements.
+
 ---
 
-# 📘 Summary of Item 1: *Shaping an Effective `@OneToMany` Association*
+## Scenario Setup
+Assume `Author` and `Book` have a bidirectional lazy `@OneToMany` relationship (`CascadeType.ALL`, `orphanRemoval = true`).
 
-Item 1 explains how to correctly design and optimize a **bidirectional `@OneToMany` / `@ManyToOne`** relationship in JPA/Hibernate, using the classic **Author → Book** example. The goal is to avoid unnecessary SQL operations, maintain consistency, and ensure good performance.
+1. A detached `List<Book>` (`detachedBooks`) is fetched and modified outside a transaction:
+   * **Updated:** Book `id=1` title changed to `"A History of Ancient Rome"`.
+   * **Removed:** Book `id=2` removed from the list.
+   * **Added:** New Book `id=5` (`"History In 100 Minutes"`) added to the list.
 
-### **Key Best Practices**
+---
 
-### **1. Prefer Bidirectional Over Unidirectional**
-- A bidirectional mapping (`Author` ↔ `Book`) avoids the inefficiencies of a unidirectional `@OneToMany`.
-- The `@ManyToOne` side controls the foreign key, making operations cheaper.
-
-### **2. Cascade Only From Parent to Child**
-- Use cascading on the parent (`Author`) side:
-  - `@OneToMany(cascade = CascadeType.ALL)`
-- **Never** cascade from child to parent (`@ManyToOne`), as it signals poor domain design.
-
-### **3. Always Set `mappedBy` on the Parent**
-- `mappedBy = "author"` tells Hibernate that the `Book.author` field owns the relationship.
-- Prevents Hibernate from creating a join table.
-
-### **4. Use `orphanRemoval = true`**
-- Automatically deletes child entities removed from the parent’s collection.
-- Ensures no “orphan” rows remain in the database.
-
-### **5. Keep Both Sides in Sync**
-Use helper methods on the parent:
+## Step 1: Fetch Managed Parent & Children with `JOIN FETCH`
+Load the `Author` and its current `books` collection into the Persistence Context in a single query:
 
 ```java
-public void addBook(Book book) {
-    books.add(book);
-    book.setAuthor(this);
+@Repository
+@Transactional(readOnly = true)
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+
+    @Query(value = "SELECT a FROM Author a JOIN FETCH a.books WHERE a.name = ?1")
+    Author authorAndBooks(String name);
 }
 ```
 
-This prevents inconsistent state in the persistence context.
+---
 
-### **6. Override `equals()` and `hashCode()` on the Child**
-- Implement these methods in the child (`Book`) using the identifier.
-- Ensures correct behavior in collections and during state transitions.
+## Step 2: Three-Step Manual Merge
+Inside a `@Transactional` service method, synchronize the managed `author.getBooks()` collection against `detachedBooks`:
 
-### **7. Use Lazy Fetching**
-- `@OneToMany` is lazy by default.
-- Explicitly set `@ManyToOne(fetch = FetchType.LAZY)` to avoid unnecessary eager loads.
+```java
+@Transactional
+public void updateBooksOfAuthor(String name, List<Book> detachedBooks) {
+    Author author = authorRepository.authorAndBooks(name);
 
-### **8. Be Careful With `toString()`**
-- Avoid referencing lazy-loaded associations inside `toString()`.
-- Doing so triggers extra SQL queries.
+    // 1. Remove books that exist in DB/Persistence Context but are absent from detachedBooks
+    List<Book> booksToRemove = author.getBooks().stream()
+        .filter(b -> !detachedBooks.contains(b))
+        .collect(Collectors.toList());
+    booksToRemove.forEach(author::removeBook);
+
+    // 2. Identify new books and update existing books found in detachedBooks
+    List<Book> newBooks = detachedBooks.stream()
+        .filter(b -> !author.getBooks().contains(b))
+        .collect(Collectors.toList());
+
+    detachedBooks.stream()
+        .filter(b -> !newBooks.contains(b))
+        .forEach(b -> {
+            b.setAuthor(author);
+            Book mergedBook = bookRepository.save(b);
+            author.getBooks().set(
+                author.getBooks().indexOf(mergedBook), mergedBook
+            );
+        });
+
+    // 3. Add brand-new books to the managed parent
+    newBooks.forEach(author::addBook);
+}
+```
+
+*(Note: Ensure `Book` implements `equals()` and `hashCode()` properly based on entity identity so `contains()` and `indexOf()` match existing records accurately.)*
 
 ---
 
-## **Overall Takeaway**
-A well‑designed bidirectional `@OneToMany` association:
+## Generated SQL Statements
+Aside from the initial `JOIN FETCH` query, Hibernate executes only the exact DML statements required:
 
-- avoids extra tables,
-- minimizes SQL operations,
-- keeps the domain model consistent,
-- and performs significantly better than a unidirectional `@OneToMany`.
+```sql
+-- 1. Insert new book
+INSERT INTO book (author_id, isbn, title, id) VALUES (?, ?, ?, ?)
+-- Binding: [2, 005-JN, History In 100 Minutes, 5]
 
-Item 1 provides a complete template for implementing this pattern correctly.
------------------------------------------------------------------------------------------------------------------------
+-- 2. Update modified book
+UPDATE book SET author_id = ?, isbn = ?, title = ? WHERE id = ?
+-- Binding: [2, 001-JN, A History of Ancient Rome, 1]
 
------------------------------------------------------------------------------------------------------------------------    
+-- 3. Delete removed book (via orphanRemoval = true)
+DELETE FROM book WHERE id = ?
+-- Binding: [2]
+```
 
+---
+
+## Key Takeaways
+* Never assign a detached collection directly onto a managed entity (`author.setBooks(detachedBooks)`).
+* Use manual collection reconciliation (remove missing $ightarrow$ merge existing $ightarrow$ add new) when synchronizing standalone child collections onto a managed parent without incurring extra `SELECT` round trips.
+* If both the parent and its child collection were fetched and modified together while detached, standard `CascadeType.ALL` + `merge()` on the parent handles synchronization automatically.
