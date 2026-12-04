@@ -1,116 +1,56 @@
----
+# Item 71: How `@Transactional(readOnly = true)` Really Works
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+Always wrap read operations in an explicit `@Transactional(readOnly = true)` boundary rather than executing queries in a non-transactional context.
 
 ---
 
-# 🔍 Key Concepts
+## Why Explicit Transactions Matter for Reads
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
+In a relational database, every SQL statement runs inside a physical transaction. Omitting `@Transactional` leaves transaction management to JDBC `autoCommit` defaults and introduces several drawbacks:
 
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
+* **HikariCP Dirty-State Rollbacks:** If `autoCommit=false` is configured on the pool without a Spring transaction manager, returning a connection with an open implicit transaction can trigger a defensive `rollback()` round-trip by HikariCP.
+* **No Read-Only Optimizations:** Spring cannot call `Connection.setReadOnly(true)` or instruct Hibernate to skip Dirty Checking.
+* **No Consistent Isolation:** Multiple sequential reads cannot share a predictable isolation level or repeatable snapshot.
+* **Accidental Writes:** Marking a class or method `@Transactional(readOnly = true)` signals intent to developers and prevents unintended DML modifications.
 
 ---
 
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
+## Read-Write vs. Read-Only Persistence Context
 
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
+When Hibernate loads an entity into the Persistence Context, it materializes the result set into a **hydrated (loaded) state snapshot** (`Object[]`). How Hibernate handles that snapshot depends on the transaction mode (Spring Framework 5.1+):
 
-…within the same transaction triggers **only one SQL SELECT**.
+| Feature | Read-Write (`@Transactional`) | Read-Only (`@Transactional(readOnly = true)`) |
+| :--- | :--- | :--- |
+| **Entity Status** | `MANAGED` | `READ_ONLY` |
+| **Loaded State Snapshot** | Retained in memory | **Discarded immediately (`null`)** |
+| **Dirty Checking** | Enabled (compares entity vs. snapshot) | **Disabled** |
+| **Versionless Optimistic Locking** | Enabled | Disabled |
+| **Automatic Flush** | Enabled before commit | Disabled |
+| **JDBC Connection** | Read-write mode | `conn.setReadOnly(true)` |
 
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
-
+### Alternative Read-Only Hints
+You can also enable read-only loading at the query or session level:
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+// Repository query hint
+@QueryHints(@QueryHint(name = org.hibernate.jpa.AvailableHints.HINT_READ_ONLY, value = "true"))
+
+// Hibernate Session
+Session session = entityManager.unwrap(Session.class);
+session.setDefaultReadOnly(true);
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
-
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
-
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
-
 ---
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## Read-Only Entities vs. DTO Projections
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+While `@Transactional(readOnly = true)` saves memory and CPU by discarding the hydrated snapshot, **DTO projections** (Spring interfaces or Java records) are even faster when you never intend to modify the data because the Persistence Context remains completely empty:
 
----
+```java
+public record AuthorDto(String name, Integer age) {}
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+@Repository
+@Transactional(readOnly = true)
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+    AuthorDto findTopByGenre(String genre);
+}
+```
