@@ -1,116 +1,95 @@
----
+# Item 67: How to Project an `@ElementCollection` into a DTO
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Overview
+When you only need a read-only subset of columns from a parent entity and its `@ElementCollection`, fetching full managed entities adds unnecessary memory and Persistence Context overhead. Instead, you can combine a standard JPQL **`JOIN`** with **Spring Data interface projections** or **Java records** to fetch only the required columns.
 
 ---
 
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
-
+## Entity Mapping
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Entity
+public class ShoppingCart implements Serializable {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    private String owner;
+
+    @ElementCollection(fetch = FetchType.LAZY) // lazy is default
+    @CollectionTable(
+        name = "shopping_cart_books",
+        joinColumns = @JoinColumn(name = "shopping_cart_id")
+    )
+    private List<Book> books = new ArrayList<>();
+
+    // getters and setters
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+---
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## DTO / Projection Definitions
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+### Option 1: Spring Data Interface Projection
+```java
+public interface ShoppingCartDto {
+    String getOwner();
+    String getTitle();
+    Integer getPrice();
+}
+```
+
+### Option 2: Java Record
+```java
+public record ShoppingCartDto(String owner, String title, Integer price) {}
+```
 
 ---
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## Repository Queries
+Use `JOIN` (not `JOIN FETCH`) and alias each selected field to match the projection properties:
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+```java
+@Repository
+@Transactional(readOnly = true)
+public interface ShoppingCartRepository extends JpaRepository<ShoppingCart, Long> {
 
----
+    @Query(value = """
+        SELECT a.owner AS owner, b.title AS title, b.price AS price 
+        FROM ShoppingCart a JOIN a.books b
+        """)
+    List<ShoppingCartDto> fetchShoppingCart();
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
+    @Query(value = """
+        SELECT a.owner AS owner, b.title AS title, b.price AS price
+        FROM ShoppingCart a JOIN a.books b WHERE b.price > ?1
+        """)
+    List<ShoppingCartDto> fetchShoppingCartByPrice(int price);
+}
+```
 
 ---
 
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
+## Generated SQL
+
+### 1. `fetchShoppingCart()`
+```sql
+SELECT sc1_0.owner, b1_0.title, b1_0.price 
+FROM shopping_cart sc1_0 
+JOIN shopping_cart_books b1_0 ON sc1_0.id = b1_0.shopping_cart_id
+```
+
+### 2. `fetchShoppingCartByPrice(int price)`
+```sql
+SELECT sc1_0.owner, b1_0.title, b1_0.price 
+FROM shopping_cart sc1_0 
+JOIN shopping_cart_books b1_0 ON sc1_0.id = b1_0.shopping_cart_id 
+WHERE b1_0.price > ?
+```
 
 ---
+
+## Best Practices & Caveats
+* **Not an Entity Association:** `@ElementCollection` is meant strictly for basic types (`String`, `Integer`, etc.) or `@Embeddable` classes—never for `@Entity` classes.
+* **Performance Behavior:** Under the hood, `@ElementCollection` behaves similarly to a unidirectional `@OneToMany` association and carries the same write-time penalties when modified frequently.
