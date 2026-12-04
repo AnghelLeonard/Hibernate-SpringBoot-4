@@ -1,101 +1,69 @@
-## **Summary of Item 43 — How to Write JOIN Statements**
+# Item 65: Why to Avoid PostgreSQL `(BIG)SERIAL` in Batching Inserts via Hibernate
 
-### **1. Overview of SQL/JPQL JOIN Types**
-This item explains the three major JOIN categories:
+## The Problem with `GenerationType.IDENTITY`
 
-- **INNER JOIN** — returns rows that exist in both tables.
-- **OUTER JOIN**  
-  - **LEFT OUTER JOIN** — all rows from left table + matches from right  
-  - **RIGHT OUTER JOIN** — all rows from right table + matches from left  
-  - **FULL OUTER JOIN** — all rows from both tables (inclusive or exclusive)
-- **CROSS JOIN** — Cartesian product; every row of A combined with every row of B.
+In PostgreSQL, `SERIAL` / `BIGSERIAL` (and `GENERATED AS IDENTITY` in PostgreSQL 10+) rely on an underlying sequence evaluated during row insertion (`DEFAULT nextval(...)`), behaving similarly to MySQL's `AUTO_INCREMENT`.
 
-It also notes that in JPQL/SQL:
-- Writing `JOIN` means **INNER JOIN** by default.
-- Writing `LEFT/RIGHT/FULL JOIN` means the corresponding **OUTER JOIN**.
-
----
-
-## **2. JOINs as a Solution to LazyInitializationException**
-JOINs are recommended to avoid `LazyInitializationException`, especially when fetching read‑only data.  
-Combining JOINs with **DTO projections** (e.g., Spring interfaces) is highlighted as a best practice.
-
----
-
-## **3. Examples Using Author–Book Entities**
-This item uses a bidirectional `@OneToMany` (Author → Books) association and shows how to fetch DTOs like:
+Using `GenerationType.IDENTITY` **silently disables JDBC insert batching** in Hibernate because Hibernate needs the generated primary key immediately upon `persist()` to register the entity in the Persistence Context:
 
 ```java
-public interface AuthorNameBookTitle {
-    String getName();
-    String getTitle();
+// AVOID THIS when batching inserts
+@Entity
+public class Author implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    ...
 }
 ```
 
-For each JOIN type, the document provides:
-
-- **JPQL examples**
-- **Native SQL examples**
-- **Variants depending on which table is considered A or B**
-- **Filtering with WHERE clauses**
-
 ---
 
-## **4. INNER JOIN**
-- Fetches only authors who have books (or vice versa).
-- Examples show JPQL and SQL versions.
-- Demonstrates adding filters (e.g., genre, price).
+## Using `GenerationType.SEQUENCE` Instead
 
----
+Unlike MySQL, PostgreSQL has a mature, native `SEQUENCE` engine. Switching to `GenerationType.SEQUENCE` allows Hibernate to pre-fetch blocks of primary keys ahead of time, keeping JDBC insert batching fully intact.
 
-## **5. LEFT JOIN**
-- Returns all authors, even those without books.
-- Shows JPQL and SQL examples.
-- Mentions exclusive LEFT JOIN examples available on GitHub.
+### Why Avoid `GenerationType.AUTO` or Unconfigured `SEQUENCE`?
+- `GenerationType.AUTO` hides naming conventions, optimizer choices, and sequence strategies, making behavior less predictable across Hibernate versions.
+- Default `@GeneratedValue(strategy = GenerationType.SEQUENCE)` uses an `allocationSize` of `50`:
 
----
-
-## **6. RIGHT JOIN**
-- Opposite of LEFT JOIN: returns all books, even those without authors.
-- JPQL and SQL examples included.
-- Exclusive RIGHT JOIN examples referenced.
-
----
-
-## **7. CROSS JOIN**
-- No ON/WHERE clause → Cartesian product.
-- Example: combining `Book` and `Format` entities with no relationship.
-- Recommendation: **always use explicit JOINs** to avoid unwanted CROSS JOINs.
-
----
-
-## **8. FULL JOIN**
-- MySQL does **not** support FULL JOIN.
-- Examples shown for PostgreSQL.
-- Includes JPQL and SQL versions.
-
----
-
-## **9. Simulating FULL JOIN in MySQL**
-Since MySQL lacks FULL JOIN, the document shows how to simulate it using:
-
-```
-(LEFT JOIN)
-UNION
-(RIGHT JOIN WHERE left.id IS NULL)
+```sql
+CREATE SEQUENCE author_seq START WITH 1 INCREMENT BY 50
 ```
 
-Notes:
-- `UNION` removes duplicates.
-- Use `UNION ALL` if duplicates are expected.
-- JPA (JPQL) supports `UNION`(`ALL`) so use or go for native SQL.
+With an `allocationSize` of `50`, inserting 10,000 rows triggers ~200 `SELECT NEXTVAL('author_seq')` database round trips.
 
 ---
 
-## **10. Key Takeaways**
-- Prefer **explicit JOINs** to avoid accidental CROSS JOINs.
-- Use JOINs + DTOs for efficient read‑only queries.
-- FULL JOIN requires workarounds in MySQL.
-- Always inspect generated SQL when using Criteria API.
+## Optimizing the Identifier-Fetching Process
 
----
+Explicitly define `@SequenceGenerator` with a larger `allocationSize` (matching your bulk workload) to drastically cut down `SELECT NEXTVAL` round trips:
+
+```java
+@Entity
+public class Author implements Serializable {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "author_seq_gen")
+    @SequenceGenerator(
+        name = "author_seq_gen",
+        sequenceName = "author_seq",
+        initialValue = 1,
+        allocationSize = 500
+    )
+    private Long id;
+    ...
+}
+```
+
+Generated sequence DDL:
+
+```sql
+CREATE SEQUENCE author_seq START WITH 1 INCREMENT BY 500
+```
+
+### Round-Trip Impact (`SELECT NEXTVAL('author_seq')`)
+- **1,000 inserts:** Drops from 21 sequence queries to **3 queries**.
+- **10,000 inserts:** Drops from 201 sequence queries to **21 queries**.
+
+> **Note:** `@SequenceGenerator` is a standard JPA annotation and does not expose Hibernate-specific sequence optimizers (`pooled`, `pooled-lo`, etc.), which require Hibernate's `@GenericGenerator` / `@SequenceStyleGenerator`.
