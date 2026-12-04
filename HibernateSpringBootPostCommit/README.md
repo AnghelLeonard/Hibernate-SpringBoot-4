@@ -1,116 +1,57 @@
----
+# Item 74: Why You Should Avoid Time-Consuming Tasks in Post-Commits
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+Executing slow I/O, messaging, or remote API calls inside Spring post-commit hooks (`afterCommit()`) holds the physical JDBC connection open after the database commit, causing connection pool starvation.
 
 ---
 
-# 🔍 Key Concepts
+## Root Cause: Spring's Commit Lifecycle
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+In Spring's `AbstractPlatformTransactionManager.processCommit()`, the physical database connection is released in the `finally` block **after** `triggerAfterCommit()` and `triggerAfterCompletion()` finish:
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+private void processCommit(DefaultTransactionStatus status) throws TransactionException {
+    try {
+        prepareForCommit(status);
+        triggerBeforeCommit(status);
+        triggerBeforeCompletion(status);
+        doCommit(status);
+        triggerAfterCommit(status);      // <-- Connection is STILL held open here!
+        triggerAfterCompletion(status);
+    } finally {
+        cleanupAfterCompletion(status);  // <-- Connection finally returns to pool here
+    }
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+---
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## Production Symptoms
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+* APM tools (Datadog, New Relic, Spring Boot Actuator) report that `getConnection()` accounts for **50% or more** of total request latency even though SQL queries execute in milliseconds.
+* HikariCP pool stats show connections remaining `active` long after the `UPDATE`/`INSERT` SQL has committed ("connection leak by hangups").
 
 ---
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## Example of What to Avoid
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+```java
+@Transactional
+public void updateAuthor() {
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                // ANTI-PATTERN: Connection stays checked out of HikariCP during this slow task
+                sendSlowJmsOrHttpNotification();
+            }
+        }
+    );
 
----
+    Author author = authorRepository.findById(1L).orElseThrow();
+    author.setAge(40);
+}
+```
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+### Recommended Solutions
+* **Asynchronous Execution:** Offload post-commit notifications or I/O to an `@Async` event listener (`@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)` paired with `@Async`).
+* **Transactional Outbox Pattern:** Persist a pending task/event record inside the same database transaction and process it asynchronously with a background worker.
