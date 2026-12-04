@@ -1,41 +1,32 @@
-## **Summary of Item 41: How to Fetch All Left Entities**
+# Item 58: How to Control Batch Size at the Session Level
 
-**Core idea:**  
-When you have a **bidirectional lazy `@OneToMany` association** (e.g., `Author` → `Book`), you often want to fetch **all left-side entities** (all Authors) **and** their associated collections (Books) **in a single query** — without losing left-side rows that have no children.
-
-### **Why JOIN FETCH alone is not enough**
-- `JOIN FETCH` becomes an **INNER JOIN**, so it **excludes** left-side entities that have no associated children.
-- Example: Authors with zero books would be missing.
-
-### **Why LEFT JOIN alone is not enough**
-- `LEFT JOIN` keeps all left-side rows, but **does not fetch collections** in the same SELECT when using JPA/Hibernate.
-
-### **The solution: `LEFT JOIN FETCH`**
-This combines the benefits of both:
-- Keeps **all left-side entities** (like `LEFT JOIN`)
-- Fetches **lazy collections** in the same query (like `JOIN FETCH`)
-
-### **Repository examples**
-
-#### **AuthorRepository**
-```java
-@Query("SELECT a FROM Author a LEFT JOIN FETCH a.books")
-List<Author> fetchAuthorWithBooks();
-```
-Generated SQL includes:
-```
-LEFT JOIN book b1_0 ON a1_0.id=b1_0.author_id
-```
-
-#### **BookRepository**
-```java
-@Query("SELECT b FROM Book b LEFT JOIN FETCH b.author")
-List<Book> fetchBookWithAuthor();
-```
-Also produces a `LEFT OUTER JOIN`.
-
-### **Outcome**
-- You can fetch **all Authors**, including those without Books, **with their collections initialized**.
-- Same applies in reverse for Books → Author.
+While `spring.jpa.properties.hibernate.jdbc.batch_size` sets a global batch size across all Hibernate sessions, Hibernate also allows overriding the batch size dynamically per session.
 
 ---
+
+## Setting Session-Level Batch Size
+
+Unwrap the Hibernate `Session` from the JPA `EntityManager` and call `Session#setJdbcBatchSize(int)`:
+
+```java
+private static final int BATCH_SIZE = 30;
+private EntityManager entityManager = ...;
+
+Session session = entityManager.unwrap(Session.class);
+session.setJdbcBatchSize(BATCH_SIZE);
+
+int i = 0;
+for (S entity : entities) {
+    if (i % session.getJdbcBatchSize() == 0 && i > 0) {
+        entityManager.flush();
+        entityManager.clear();
+    }
+
+    entityManager.persist(entity);
+    i++;
+}
+```
+
+### When to Use
+* Different bulk jobs in the same application have vastly different entity weights (e.g., slim lookup entities vs. wide entities with `@Lob` columns).
+* You need fine-grained control over memory and transaction boundaries for a specific workflow without altering global application defaults.
