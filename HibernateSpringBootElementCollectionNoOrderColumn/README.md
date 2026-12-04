@@ -45,8 +45,7 @@ INSERT INTO shopping_cart_books (shopping_cart_id, title) VALUES (?, ?) -- The B
 @Entity
 public class ShoppingCart implements Serializable {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Id   
     private Long id;
 
     private String owner;
