@@ -1,116 +1,87 @@
----
+# Item 68: When and Why to Use `@OrderColumn` with `@ElementCollection`
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Overview
+Without an index column, modifying an `@ElementCollection` mapped as a `List` causes Hibernate to **delete all rows** belonging to the parent entity in the collection table and **re-insert** the entire collection on every single addition or removal. Adding **`@OrderColumn`** introduces an explicit index column so Hibernate can target individual positions via `UPDATE`, `INSERT`, and `DELETE` statements.
 
 ---
 
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+## 1. The Problem: `@ElementCollection` Without `@OrderColumn`
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@ElementCollection
+@CollectionTable(
+    name = "shopping_cart_books",
+    joinColumns = @JoinColumn(name = "shopping_cart_id")
+)
+@Column(name = "title")
+private List<String> books = new ArrayList<>();
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+### Adding an Item (`add(0, "Modern history")`)
+Because rows in `shopping_cart_books` lack a primary key or position index, Hibernate wipes and rebuilds the entire collection for `shopping_cart_id = 1`:
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+```sql
+DELETE FROM shopping_cart_books WHERE shopping_cart_id = ?
+INSERT INTO shopping_cart_books (shopping_cart_id, title) VALUES (?, ?) -- Modern history
+INSERT INTO shopping_cart_books (shopping_cart_id, title) VALUES (?, ?) -- A History of Ancient Prague
+INSERT INTO shopping_cart_books (shopping_cart_id, title) VALUES (?, ?) -- Carrie
+INSERT INTO shopping_cart_books (shopping_cart_id, title) VALUES (?, ?) -- The Beatles Anthology
+```
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+### Removing an Item (`remove(0)`)
+Similarly, removing a single item deletes all rows and re-inserts the remaining ones:
 
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+```sql
+DELETE FROM shopping_cart_books WHERE shopping_cart_id = ?
+INSERT INTO shopping_cart_books (shopping_cart_id, title) VALUES (?, ?) -- Carrie
+INSERT INTO shopping_cart_books (shopping_cart_id, title) VALUES (?, ?) -- The Beatles Anthology
+```
 
 ---
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
+## 2. The Optimization: Adding `@OrderColumn`
 
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+```java
+@Entity
+public class ShoppingCart implements Serializable {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    private String owner;
+
+    @ElementCollection
+    @OrderColumn(name = "index_no")
+    @CollectionTable(
+        name = "shopping_cart_books",
+        joinColumns = @JoinColumn(name = "shopping_cart_id")
+    )
+    @Column(name = "title")
+    private List<String> books = new ArrayList<>();
+}
+```
+
+This adds an `index_no` column (`0, 1, 2, ...`) to `shopping_cart_books` so Hibernate can address rows by `(shopping_cart_id, index_no)`.
 
 ---
 
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
+## SQL Comparison: Without vs. With `@OrderColumn`
 
-All benefit from session-level repeatable reads.
+Starting from a cart with 3 books (`index_no` 0, 1, 2):
 
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
+| Operation | Without `@OrderColumn` | With `@OrderColumn` |
+| :--- | :--- | :--- |
+| **Add to beginning** (`index 0`) | 1 `DELETE` + 4 `INSERT`s (5 statements) | 3 `UPDATE`s (shift down) + 1 `INSERT` at `index 3` (4 statements) |
+| **Add to middle** (`index 1`) | 1 `DELETE` + 4 `INSERT`s (5 statements) | 2 `UPDATE`s (shift down) + 1 `INSERT` at `index 3` (3 statements) |
+| **Add to end** (`tail`) | 1 `DELETE` + 4 `INSERT`s (5 statements) | **1 `INSERT`** at `index 3` (1 statement) |
+| **Remove first** (`index 0`) | 1 `DELETE` + 2 `INSERT`s (3 statements) | 1 `DELETE` (`index 2`) + 2 `UPDATE`s (shift up) (3 statements) |
+| **Remove middle** (`index 1`) | 1 `DELETE` + 2 `INSERT`s (3 statements) | 1 `DELETE` (`index 2`) + 1 `UPDATE` (shift up) (2 statements) |
+| **Remove last** (`tail`) | 1 `DELETE` + 2 `INSERT`s (3 statements) | **1 `DELETE`** at `index 2` (1 statement) |
 
 ---
+
+## Key Takeaways
+* **`@OrderColumn` shines at the tail:** Adding or removing elements at the end of the `List` executes a single `INSERT` or `DELETE` without touching existing rows.
+* **Head/middle shifts still cost updates:** Inserting or deleting near the beginning or middle still triggers `UPDATE` statements to shift subsequent `index_no` values.
+* **When to avoid `@ElementCollection`:** Use `@ElementCollection` only for small, rarely modified collections. If the collection changes frequently, model it as a bidirectional `@OneToMany` entity association instead. *(Note: Unidirectional `@OneToMany` and `List`-based `@ManyToMany` mappings exhibit the same delete-and-reinsert behavior.)*
