@@ -1,85 +1,80 @@
-# Item 62: How to Efficiently Batch Deletes (No Associations)
+# Item 63: How to Efficiently Batch Deletes (With Associations)
 
-To enable delete batching for standalone entities (such as `Author` without associations), configure the batch size and versioned data settings:
-
-```properties
-spring.jpa.properties.hibernate.jdbc.batch_size=30
-spring.jpa.properties.hibernate.jdbc.batch_versioned_data=true
-```
+Consider a bidirectional lazy `@OneToMany` association between `Author` and `Book` where deleting an `Author` must also delete their associated `Book` records.
 
 ---
 
-## 1. Built-In `deleteAllInBatch()` (Bulk Operation — No JDBC Batching)
+## Approach 1: `orphanRemoval = true`
 
-`deleteAllInBatch()` executes a single bulk SQL `DELETE` statement rather than JDBC batching:
+`orphanRemoval = true` instructs Hibernate to delete child entities when they are disassociated from their parent (unlike `CascadeType.REMOVE`, which only triggers when the parent itself is removed).
 
 ```java
-public void deleteAuthorsViaDeleteAllInBatch() {
+@OneToMany(cascade = CascadeType.ALL, mappedBy = "author", orphanRemoval = true)
+private List<Book> books = new ArrayList<>();
+```
+
+### Option A: `deleteAllInBatch()` (Bulk Delete)
+Calling `authorRepository.deleteAllInBatch()` directly will fail with a `SQLIntegrityConstraintViolationException` due to the foreign key on `book.author_id`. You must delete the child table first:
+
+```java
+@Transactional
+public void deleteAuthorsAndBooksViaDeleteAllInBatch() {
+    bookRepository.deleteAllInBatch();
     authorRepository.deleteAllInBatch();
 }
 ```
+*(Fastest for wiping entire tables, though it bypasses JDBC batching, `@Version`, and Persistence Context synchronization.)*
 
-Generated SQL:
+### Option B: `deleteAll()` / `delete()` (Unoptimized Batching)
+Calling `authorRepository.deleteAll(authors)` or `authors.forEach(authorRepository::delete)` triggers batched `DELETE` statements with optimistic locking (`WHERE id = ? AND version = ?`). However, because Hibernate interleaves child and parent deletes per author (`book` batch -> `author` batch -> `book` batch -> `author` batch), deleting 10 authors with 5 books each creates **20 separate JDBC batches**.
 
-```sql
-DELETE FROM author a1_0
-```
+### Option C: Dissociate Children First (Optimized Batching)
+By dissociating the books first and flushing, Hibernate batches all `book` deletes together before batching all `author` deletes—reducing 20 batches down to **3 batches** (for 10 authors, 50 books, batch size 30):
 
-### Characteristics
-- **Performance:** Very fast for deleting all rows (single database round trip).
-- **No JDBC Batching:** `Batch: False` in JDBC logs.
-- **No Optimistic Locking:** Ignores `@Version`.
-- **Persistence Context & Callbacks:** Does not synchronize the Persistence Context or trigger `@PreRemove` / `@PostRemove` callbacks. Flush before and clear/close after if entities are already loaded in memory.
-- **Variants:** `deleteAllInBatch(Iterable<T>)` and `deleteAllByIdInBatch(Iterable<ID>)` also avoid JDBC batching, generating a single `DELETE ... WHERE id IN (...)` statement.
-
----
-
-## 2. Built-In `deleteAll()` Methods (Uses JDBC Batching)
-
-Calling `deleteAll(Iterable<? extends T> entities)` relies on `EntityManager.remove()` under the hood, which enables JDBC batching and keeps the Persistence Context synchronized:
+Helper method in `Author`:
 
 ```java
-@Transactional
-public void deleteAuthorsViaDeleteAll() {
-    List<Author> authors = authorRepository.findByAgeLessThan(60);
-    authorRepository.deleteAll(authors);
+public void removeBooks() {
+    Iterator<Book> iterator = this.books.iterator();
+    while (iterator.hasNext()) {
+        Book book = iterator.next();
+        book.setAuthor(null);
+        iterator.remove();
+    }
 }
 ```
 
-Generated SQL (executed in JDBC batches of size 30):
-
-```sql
-DELETE FROM author WHERE id = ? AND version = ?
-```
-
-### Characteristics
-- **JDBC Batching Active:** Groups `DELETE` statements according to `hibernate.jdbc.batch_size`.
-- **Optimistic Locking Active:** Includes `version = ?` in the `WHERE` clause to prevent lost updates.
-- **Persistence Context Synced:** Transitions each entity state from `managed` to `removed`.
-- **Variants:** `deleteAllById(Iterable<? extends ID>)` and parameterless `deleteAll()` (which calls `findAll()` first) also use JDBC batching.
-
----
-
-## 3. Built-In `delete(T entity)` Method (Uses JDBC Batching)
-
-Iterating over a collection and calling `delete(T entity)` produces the exact same batched behavior as `deleteAll(Iterable)`:
+Service method:
 
 ```java
 @Transactional
-public void deleteAuthorsViaDelete() {
-    List<Author> authors = authorRepository.findByAgeLessThan(60);
+public void deleteAuthorsAndBooksViaDelete() {
+    List<Author> authors = authorRepository.fetchAuthorsAndBooks(60);
+    authors.forEach(Author::removeBooks);
+    authorRepository.flush();
+    // or authorRepository.deleteAll(authors);
     authors.forEach(authorRepository::delete);
 }
 ```
 
-> **Note:** `deleteById(ID id)` invokes `findById()` followed by `delete()`.
-
 ---
 
-## Summary Comparison
+## Approach 2: Database-Level `ON DELETE CASCADE`
 
-| Method | Uses JDBC Batching? | Honors `@Version`? | Syncs Persistence Context? | Best Use Case |
-| :--- | :---: | :---: | :---: | :--- |
-| `deleteAllInBatch()` | No (Single SQL) | No | No | Deleting all records in a table quickly |
-| `deleteAllInBatch(Iterable)` | No (`IN` clause) | No | No | Fast bulk deletion by IDs without locking checks |
-| `deleteAll(Iterable)` / `delete()` | **Yes** | **Yes** | **Yes** | Deleting subsets of entities with optimistic locking |
+You can delegate cascading deletes directly to the database using Hibernate's `@OnDelete` annotation (or a Flyway/Liquibase DDL migration):
+
+```java
+@OneToMany(cascade = CascadeType.ALL, mappedBy = "author", orphanRemoval = false)
+@OnDelete(action = OnDeleteAction.CASCADE) // Not needed if managed via Flyway
+private List<Book> books = new ArrayList<>();
+```
+
+Generated DDL constraint:
+
+```sql
+ALTER TABLE IF EXISTS book
+ADD CONSTRAINT FKklnrv3weler2ftkweewlky958 FOREIGN KEY (author_id)
+REFERENCES author ON DELETE CASCADE
+```
+
+> **Caveat:** Because `ON DELETE CASCADE` executes at the database level without JPA state transitions or entity removal events, the Persistence Context is not automatically synchronized for deleted child entities. (In MySQL, ensure the InnoDB storage engine is used.)
