@@ -1,101 +1,47 @@
-## **Summary of Item 43 — How to Write JOIN Statements**
+# Item 78: How to Optimize Sequence Identifiers via the hi/lo Algorithm
 
-### **1. Overview of SQL/JPQL JOIN Types**
-This item explains the three major JOIN categories:
+## Why Sequences & Optimizers Matter
+When your database supports sequences (like PostgreSQL or Oracle), `GenerationType.SEQUENCE` is the best choice because it supports JDBC insert batching. Instead of hitting the database for every single ID, Hibernate uses in-memory optimizers to reserve a "bucket" of IDs in one database round trip.
 
-- **INNER JOIN** — returns rows that exist in both tables.
-- **OUTER JOIN**  
-  - **LEFT OUTER JOIN** — all rows from left table + matches from right  
-  - **RIGHT OUTER JOIN** — all rows from right table + matches from left  
-  - **FULL OUTER JOIN** — all rows from both tables (inclusive or exclusive)
-- **CROSS JOIN** — Cartesian product; every row of A combined with every row of B.
-
-It also notes that in JPQL/SQL:
-- Writing `JOIN` means **INNER JOIN** by default.
-- Writing `LEFT/RIGHT/FULL JOIN` means the corresponding **OUTER JOIN**.
-
----
-
-## **2. JOINs as a Solution to LazyInitializationException**
-JOINs are recommended to avoid `LazyInitializationException`, especially when fetching read‑only data.  
-Combining JOINs with **DTO projections** (e.g., Spring interfaces) is highlighted as a best practice.
-
----
-
-## **3. Examples Using Author–Book Entities**
-This item uses a bidirectional `@OneToMany` (Author → Books) association and shows how to fetch DTOs like:
+Always pair `@GeneratedValue` with an explicit `@SequenceGenerator` so Hibernate doesn't fall back to unexpected defaults:
 
 ```java
-public interface AuthorNameBookTitle {
-    String getName();
-    String getTitle();
+@Entity
+public class Author implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "author_seq_gen")
+    @SequenceGenerator(
+        name = "author_seq_gen",
+        sequenceName = "author_seq",
+        allocationSize = 50
+    )
+    private Long id;
 }
 ```
 
-For each JOIN type, the document provides:
+## How the `hi/lo` Algorithm Works
+The `hi/lo` optimizer fetches a `hi` value from a database sequence (which increments by `1`) and calculates a range of `lo` IDs in memory using the formula:
+`[increment_size * (hi - 1) + 1, increment_size * hi]`
 
-- **JPQL examples**
-- **Native SQL examples**
-- **Variants depending on which table is considered A or B**
-- **Filtering with WHERE clauses**
+For example, if `incrementSize = 100` and the database returns `hi = 1`, Hibernate generates IDs `1` through `100` in memory without touching the database again until ID `101` is needed.
 
----
+### Configuring `hi/lo` with `@IdGeneratorType`
+Since `@GenericGenerator` is deprecated in Hibernate 6+, create a custom annotation linked to `SequenceStyleGenerator`:
 
-## **4. INNER JOIN**
-- Fetches only authors who have books (or vice versa).
-- Examples show JPQL and SQL versions.
-- Demonstrates adding filters (e.g., genre, price).
+```java
+@IdGeneratorType(CustomIdGenerator.class)
+@Retention(RetentionPolicy.RUNTIME)
+@Target({FIELD, METHOD})
+public @interface AuthorId {
+    String sequenceName() default "custom_hilo_sequence";
+    int initialValue() default 1;
+    int incrementSize() default 100;
+}
 
----
-
-## **5. LEFT JOIN**
-- Returns all authors, even those without books.
-- Shows JPQL and SQL examples.
-- Mentions exclusive LEFT JOIN examples available on GitHub.
-
----
-
-## **6. RIGHT JOIN**
-- Opposite of LEFT JOIN: returns all books, even those without authors.
-- JPQL and SQL examples included.
-- Exclusive RIGHT JOIN examples referenced.
-
----
-
-## **7. CROSS JOIN**
-- No ON/WHERE clause → Cartesian product.
-- Example: combining `Book` and `Format` entities with no relationship.
-- Recommendation: **always use explicit JOINs** to avoid unwanted CROSS JOINs.
-
----
-
-## **8. FULL JOIN**
-- MySQL does **not** support FULL JOIN.
-- Examples shown for PostgreSQL.
-- Includes JPQL and SQL versions.
-
----
-
-## **9. Simulating FULL JOIN in MySQL**
-Since MySQL lacks FULL JOIN, the document shows how to simulate it using:
-
-```
-(LEFT JOIN)
-UNION
-(RIGHT JOIN WHERE left.id IS NULL)
+public class CustomIdGenerator extends SequenceStyleGenerator {
+    // Pass SEQUENCE_PARAM, INITIAL_PARAM, INCREMENT_PARAM, and OPT_PARAM = "hilo"
+}
 ```
 
-Notes:
-- `UNION` removes duplicates.
-- Use `UNION ALL` if duplicates are expected.
-- JPA (JPQL) supports `UNION`(`ALL`) so use or go for native SQL.
-
----
-
-## **10. Key Takeaways**
-- Prefer **explicit JOINs** to avoid accidental CROSS JOINs.
-- Use JOINs + DTOs for efficient read‑only queries.
-- FULL JOIN requires workarounds in MySQL.
-- Always inspect generated SQL when using Criteria API.
-
----
+## Watch Out for External Systems!
+The database sequence only increments by `1` per `hi` fetch—it does not know that Hibernate is generating IDs up to `100` in memory. If an external app inserts a row using `NEXTVAL('custom_hilo_sequence')`, it will get `2`, causing a **duplicate primary key error**. Only use classic `hi/lo` when no external systems insert into that table.

@@ -1,116 +1,47 @@
----
+# Item 78: How to Optimize Sequence Identifiers via the hi/lo Algorithm
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+## Why Sequences & Optimizers Matter
+When your database supports sequences (like PostgreSQL or Oracle), `GenerationType.SEQUENCE` is the best choice because it supports JDBC insert batching. Instead of hitting the database for every single ID, Hibernate uses in-memory optimizers to reserve a "bucket" of IDs in one database round trip.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
-
----
-
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+Always pair `@GeneratedValue` with an explicit `@SequenceGenerator` so Hibernate doesn't fall back to unexpected defaults:
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Entity
+public class Author implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "author_seq_gen")
+    @SequenceGenerator(
+        name = "author_seq_gen",
+        sequenceName = "author_seq",
+        allocationSize = 50
+    )
+    private Long id;
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+## How the `hi/lo` Algorithm Works
+The `hi/lo` optimizer fetches a `hi` value from a database sequence (which increments by `1`) and calculates a range of `lo` IDs in memory using the formula:
+`[increment_size * (hi - 1) + 1, increment_size * hi]`
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+For example, if `incrementSize = 100` and the database returns `hi = 1`, Hibernate generates IDs `1` through `100` in memory without touching the database again until ID `101` is needed.
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+### Configuring `hi/lo` with `@IdGeneratorType`
+Since `@GenericGenerator` is deprecated in Hibernate 6+, create a custom annotation linked to `SequenceStyleGenerator`:
 
----
+```java
+@IdGeneratorType(CustomIdGenerator.class)
+@Retention(RetentionPolicy.RUNTIME)
+@Target({FIELD, METHOD})
+public @interface AuthorId {
+    String sequenceName() default "custom_hilo_sequence";
+    int initialValue() default 1;
+    int incrementSize() default 100;
+}
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+public class CustomIdGenerator extends SequenceStyleGenerator {
+    // Pass SEQUENCE_PARAM, INITIAL_PARAM, INCREMENT_PARAM, and OPT_PARAM = "hilo"
+}
+```
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+## Watch Out for External Systems!
+The database sequence only increments by `1` per `hi` fetch—it does not know that Hibernate is generating IDs up to `100` in memory. If an external app inserts a row using `NEXTVAL('custom_hilo_sequence')`, it will get `2`, causing a **duplicate primary key error**. Only use classic `hi/lo` when no external systems insert into that table.
