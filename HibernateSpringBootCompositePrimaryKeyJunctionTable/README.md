@@ -1,122 +1,99 @@
----
+# Item 86: Use a Dedicated Entity for a Many-to-Many Junction Table
 
-# 📘 Summary of Item 4: *How to Effectively Shape the @ManyToMany Association*
+A standard `@ManyToMany` annotation hides the junction table (`author_book`), which works fine if it only stores two foreign keys. However, if you need extra columns on that link—such as `publishedOn`—you must turn the junction table into its own entity.
 
-Item 4 explains how to correctly design and optimize a **bidirectional @ManyToMany** relationship in JPA/Hibernate using the classic **Author–Book** example (authors write multiple books; books can have multiple authors).
-
----
-
-## 🔍 1. Understanding the @ManyToMany Structure  
-- A **junction table** (join table) stores the relationship.  
-- Both sides are **parents**—neither holds a foreign key directly.  
-- The join table acts as the **child-side**.
-
----
-
-## 🧭 2. Choose the Owner Side  
-Only **one side** should be the owner; the other must use `mappedBy`.
-
-Example:  
-- **Author** is the owner  
-- **Book** uses `mappedBy = "books"`
-
-This ensures updates propagate correctly and avoids duplicate join table entries.
-
----
-
-## 🧺 3. Always Use `Set`, Not `List`  
-- `Set` avoids expensive delete‑and‑reinsert cycles in the join table.  
-- `List` forces Hibernate to reorder entries, causing multiple DELETE/INSERT operations.  
-- `Set` allows Hibernate to generate a **single DELETE** for removing an association.
-
-This is a major performance recommendation.
-
----
-
-## 🔄 4. Keep Both Sides in Sync  
-Use helper methods to maintain consistency:
+## 1. Create the Composite Key
 
 ```java
-public void addBook(Book book) {
-    this.books.add(book);
-    book.getAuthors().add(this);
+@Embeddable
+public class AuthorBookId implements Serializable {
+
+    @Column(name = "author_id")
+    private Long authorId;
+
+    @Column(name = "book_id")
+    private Long bookId;
+
+    public AuthorBookId() {}
+    public AuthorBookId(Long authorId, Long bookId) {
+        this.authorId = authorId;
+        this.bookId = bookId;
+    }
+    // getters, setters, equals(), hashCode()
 }
 ```
 
-This prevents mismatched state between the two sides.
+## 2. Map the Junction Entity with `@MapsId`
 
----
+Link both parent entities (`Author` and `Book`) using `@ManyToOne` and `@MapsId`, then add your extra columns:
 
-## 🚫 5. Avoid `CascadeType.ALL` and `CascadeType.REMOVE`  
-- Removing an Author should **not** delete Books, because Books may belong to other Authors.  
-- Recommended:  
-  ```java
-  cascade = {CascadeType.PERSIST, CascadeType.MERGE}
-  ```
+```java
+@Entity
+public class AuthorBook implements Serializable {
 
----
+    @EmbeddedId
+    private AuthorBookId id;
 
-## 🧱 6. Explicitly Configure the Join Table  
-Use `@JoinTable` to define:
-- Table name  
-- Join column names  
-- Inverse join column names  
+    @MapsId("authorId")
+    @ManyToOne(fetch = FetchType.LAZY)
+    private Author author;
 
-This avoids confusion and makes native queries easier.
+    @MapsId("bookId")
+    @ManyToOne(fetch = FetchType.LAZY)
+    private Book book;
 
----
+    private Instant publishedOn = Instant.now();
 
-## 💤 7. Keep Fetch Type Lazy  
-- `@ManyToMany` defaults to LAZY—keep it that way.  
-- Avoid `FetchType.EAGER`, which can cause massive performance issues.
+    public AuthorBook() {}
+    public AuthorBook(Author author, Book book) {
+        this.author = author;
+        this.book = book;
+        this.id = new AuthorBookId(author.getId(), book.getId());
+    }
+}
+```
 
----
+## 3. Replace `@ManyToMany` with Two `@OneToMany` Sides
 
-## 🧩 8. Override `equals()` and `hashCode()`  
-- Must be overridden on **both sides**.  
-- Use the entity ID (with null checks).  
-- Ensures consistent behavior across persistence operations.
+```java
+@Entity
+public class Author implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
 
----
+    @OneToMany(mappedBy = "author", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<AuthorBook> books = new ArrayList<>();
+}
 
-## 🧵 9. Override `toString()` Carefully  
-- Include only basic fields.  
-- Never include collections—this triggers extra SQL or LazyInitializationException.
+@Entity
+public class Book implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
 
----
+    @OneToMany(mappedBy = "book", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<AuthorBook> authors = new ArrayList<>();
+}
+```
 
-## 🧪 10. Example Implementation  
-The chapter provides full Author and Book entity examples showing:
-- `@ManyToMany` with `@JoinTable`
-- Helper methods
-- Proper equals/hashCode
-- Lazy fetching
-- Clean toString()
+## Simpler Alternative: Surrogate Key + Unique Constraint
 
----
+If you want to skip writing an `@Embeddable` class, give `AuthorBook` its own auto-generated `@Id` and enforce uniqueness on `(author_id, book_id)`:
 
-## 🛠️ 11. Alternative: Replace @ManyToMany with Two @OneToMany  
-Mapping the join table as an entity gives:
-- More flexibility  
-- Ability to store extra attributes (e.g., contribution role, order)  
-- Better control over operations  
-
-The chapter links to an article explaining this approach.
-
----
-
-# ⭐ Final Takeaways
-
-### ✔ Best Practices for @ManyToMany  
-- Use **Set**, not List  
-- Define **owner** and **mappedBy** correctly  
-- Avoid cascading deletes  
-- Keep fetch type **LAZY**  
-- Use helper methods to sync both sides  
-- Override equals/hashCode on both entities  
-- Configure join table explicitly  
-
-### ✔ When to Avoid @ManyToMany  
-If you need extra attributes or fine‑grained control, map the join table as an entity instead.
-
----
+```java
+@Entity
+@Table(
+    name = "author_book",
+    uniqueConstraints = @UniqueConstraint(
+        name = "uk_author_book",
+        columnNames = {"author_id", "book_id"}
+    )
+)
+public class AuthorBook implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    // @ManyToOne author, @ManyToOne book, and extra fields
+}
+```
