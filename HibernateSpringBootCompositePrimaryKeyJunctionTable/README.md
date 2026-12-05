@@ -1,4 +1,4 @@
-# Item 86: Use a Dedicated Entity for a Many-to-Many Junction Table
+# Item 87: Use a Dedicated Entity for a Many-to-Many Junction Table
 
 A standard `@ManyToMany` annotation hides the junction table (`author_book`), which works fine if it only stores two foreign keys. However, if you need extra columns on that link—such as `publishedOn`—you must turn the junction table into its own entity.
 
