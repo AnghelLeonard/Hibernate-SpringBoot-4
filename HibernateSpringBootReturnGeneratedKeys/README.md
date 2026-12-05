@@ -1,116 +1,68 @@
----
+# Item 77: Why to Avoid the Hibernate AUTO Generator Type in MySQL
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
-
----
-
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+## The Core Problem
+Using `@GeneratedValue(strategy = GenerationType.AUTO)` in production is risky because it relies on framework defaults that can change across Hibernate versions. Worse, in **MySQL**, `AUTO` falls back to the `TABLE` generator (`author_auto_seq`), which is very slow and requires three SQL queries (`SELECT FOR UPDATE`, `UPDATE`, and `INSERT`) just to save one row.
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+// AVOID THIS IN MYSQL
+@Entity
+public class AuthorAuto implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.AUTO)
+    private Long id;
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+## Better Alternatives
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+### 1. Use `IDENTITY` (for single inserts)
+`GenerationType.IDENTITY` uses MySQL's `AUTO_INCREMENT` and needs only a single `INSERT` statement. However, Hibernate disables JDBC insert batching when using `IDENTITY`.
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+```java
+@Entity
+public class AuthorIdentity implements Serializable {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+}
+```
 
----
+### 2. Use Manually Assigned IDs (when you need batching)
+If you assign IDs yourself before saving, Spring Data JPA's `save()` calls `entityInformation.isNew(entity)`. By default, if `id` is not null, Spring assumes the entity already exists and runs an extra `SELECT` before inserting. To skip that useless `SELECT` during batch inserts, use one of these three tricks:
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+* **Add `@Version`:** If `version` is `null`, Spring knows the row is new and runs only `INSERT`.
+```java
+@Entity
+public class AuthorVersion implements Serializable {
+    @Id
+    private Long id;
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+    @Version
+    private Integer version;
+}
+```
 
----
+* **Implement `Persistable<ID>`:** Track the new state manually with a `@Transient` boolean flag so Spring skips the `SELECT`.
+```java
+@Entity
+public class AuthorPersistable implements Serializable, Persistable<Long> {
+    @Id
+    private Long id;
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
+    @Transient
+    private boolean isNew = true;
 
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+    @Override
+    public boolean isNew() {
+        return isNew;
+    }
 
----
+    @PostLoad
+    @PostPersist
+    public void markNotNew() {
+        this.isNew = false;
+    }
+}
+```
 
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+* **Use Hypersistence Utils:** Replace `JpaRepository` with `BaseJpaRepository` to call explicit `persist()` and `persistAll()` methods directly.
