@@ -1,4 +1,4 @@
-# Item 84: Implement Composite Primary Keys and UUIDs
+# Item 84: How to Efficiently Implement a Composite Primary Key
 
 A composite primary key combines two or more columns to uniquely identify a row. While small numeric keys (`BIGINT`) give the best index and join performance, composite keys are ideal for join tables or natural multi-column keys.
 
@@ -70,18 +70,5 @@ public class Book implements Serializable {
     private Long bookNumber;
 
     private String title;
-}
-```
-
-## When to Use UUIDs Instead
-
-For distributed systems, **UUIDv7** is much better than **UUIDv4**. UUIDv4 is completely random, causing B-tree index fragmentation (page splits). UUIDv7 starts with a timestamp, keeping inserts time-ordered while still allowing decentralized ID generation:
-
-```java
-@Entity
-public class Author implements Serializable {
-    @Id
-    @UuidGenerator(style = UuidGenerator.Style.VERSION_7)
-    private UUID id;
 }
 ```
