@@ -1,101 +1,35 @@
-## **Summary of Item 43 — How to Write JOIN Statements**
+# Item 79: How to Optimize Sequence Identifiers via Pooled (-lo) Algorithms
 
-### **1. Overview of SQL/JPQL JOIN Types**
-This item explains the three major JOIN categories:
+## Solving the `hi/lo` External System Problem
+Both `pooled` (Hibernate's default when `allocationSize > 1`) and `pooled-lo` fix the duplicate ID collision issue from classic `hi/lo`. They do this by making the **database sequence itself** increment by the full `increment_size` (e.g., `INCREMENT BY 100`), keeping the database sequence aware of all reserved ranges.
 
-- **INNER JOIN** — returns rows that exist in both tables.
-- **OUTER JOIN**  
-  - **LEFT OUTER JOIN** — all rows from left table + matches from right  
-  - **RIGHT OUTER JOIN** — all rows from right table + matches from left  
-  - **FULL OUTER JOIN** — all rows from both tables (inclusive or exclusive)
-- **CROSS JOIN** — Cartesian product; every row of A combined with every row of B.
+```sql
+CREATE SEQUENCE custom_pooled_sequence START WITH 1 INCREMENT BY 100;
+```
 
-It also notes that in JPQL/SQL:
-- Writing `JOIN` means **INNER JOIN** by default.
-- Writing `LEFT/RIGHT/FULL JOIN` means the corresponding **OUTER JOIN**.
-
----
-
-## **2. JOINs as a Solution to LazyInitializationException**
-JOINs are recommended to avoid `LazyInitializationException`, especially when fetching read‑only data.  
-Combining JOINs with **DTO projections** (e.g., Spring interfaces) is highlighted as a best practice.
-
----
-
-## **3. Examples Using Author–Book Entities**
-This item uses a bidirectional `@OneToMany` (Author → Books) association and shows how to fetch DTOs like:
+## 1. The `pooled` Algorithm
+* **How it works:** The value fetched from the database sequence acts as the **inclusive upper boundary** (`hi`). Hibernate generates IDs in memory from `(hi - increment_size) + 1` up to `hi`.
+* **External systems:** Safe! If Hibernate holds `2..101`, the next `NEXTVAL` call from an external system returns `201`, avoiding collisions.
 
 ```java
-public interface AuthorNameBookTitle {
-    String getName();
-    String getTitle();
-}
+@Id
+@GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "custom_pooled_sequence")
+@SequenceGenerator(name = "custom_pooled_sequence", allocationSize = 100)
+private Long id;
 ```
 
-For each JOIN type, the document provides:
-
-- **JPQL examples**
-- **Native SQL examples**
-- **Variants depending on which table is considered A or B**
-- **Filtering with WHERE clauses**
-
----
-
-## **4. INNER JOIN**
-- Fetches only authors who have books (or vice versa).
-- Examples show JPQL and SQL versions.
-- Demonstrates adding filters (e.g., genre, price).
-
----
-
-## **5. LEFT JOIN**
-- Returns all authors, even those without books.
-- Shows JPQL and SQL examples.
-- Mentions exclusive LEFT JOIN examples available on GitHub.
-
----
-
-## **6. RIGHT JOIN**
-- Opposite of LEFT JOIN: returns all books, even those without authors.
-- JPQL and SQL examples included.
-- Exclusive RIGHT JOIN examples referenced.
-
----
-
-## **7. CROSS JOIN**
-- No ON/WHERE clause → Cartesian product.
-- Example: combining `Book` and `Format` entities with no relationship.
-- Recommendation: **always use explicit JOINs** to avoid unwanted CROSS JOINs.
-
----
-
-## **8. FULL JOIN**
-- MySQL does **not** support FULL JOIN.
-- Examples shown for PostgreSQL.
-- Includes JPQL and SQL versions.
-
----
-
-## **9. Simulating FULL JOIN in MySQL**
-Since MySQL lacks FULL JOIN, the document shows how to simulate it using:
-
-```
-(LEFT JOIN)
-UNION
-(RIGHT JOIN WHERE left.id IS NULL)
+Or globally in `application.properties`:
+```properties
+spring.jpa.properties.hibernate.id.optimizer.pooled.preferred=pooled
 ```
 
-Notes:
-- `UNION` removes duplicates.
-- Use `UNION ALL` if duplicates are expected.
-- JPA (JPQL) supports `UNION`(`ALL`) so use or go for native SQL.
+## 2. The `pooled-lo` Algorithm
+* **How it works:** The value fetched from the database sequence acts as the **inclusive lower boundary** (`lo`). If the sequence returns `1` with an increment of `100`, the sequence immediately jumps to `101` in the database, and Hibernate uses `1` through `100` in memory.
+* **External systems:** Also completely safe! An external `NEXTVAL` call gets `101`.
 
----
+```properties
+spring.jpa.properties.hibernate.id.optimizer.pooled.preferred=pooled-lo
+```
 
-## **10. Key Takeaways**
-- Prefer **explicit JOINs** to avoid accidental CROSS JOINs.
-- Use JOINs + DTOs for efficient read‑only queries.
-- FULL JOIN requires workarounds in MySQL.
-- Always inspect generated SQL when using Criteria API.
-
----
+## Quick Takeaway
+Prefer `pooled` or `pooled-lo` over classic `hi/lo`. They give you the exact same in-memory batching speed while remaining 100% safe when external scripts or services insert rows into the same table.
