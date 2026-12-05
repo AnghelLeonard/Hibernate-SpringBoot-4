@@ -1,25 +1,45 @@
-**[How To Use Hibernate `@NaturalIdCache` For Skipping The Entity Identifier Retrieval](https://github.com/AnghelLeonard/Hibernate-SpringBoot/tree/master/HibernateSpringBootNaturalIdCache)**
+# Item 82: Use `@NaturalIdCache` to Skip Extra Database Queries
 
-**Description:** This is a SpringBoot - MySQL application that maps a natural business key using Hibernate `@NaturalId`. This implementation allows us to use `@NaturalId` as it was provided by Spring. Moreover, this application uses Second Level Cache (`EhCache`) and `@NaturalIdCache` for skipping the entity identifier retrieval from the database.
+When you look up an entity by its `@NaturalId`, Hibernate 5.5+ runs a single `SELECT` query. You can skip even that query by storing the natural ID and the entity in the Second-Level Cache (L2).
 
-**Key points:**
-- enable Second Level Cache (`EhCache`)
-- annotate entity with `@NaturalIdCache` for caching natural ids
-- optionally, annotate entity with `@Cache(usage = CacheConcurrencyStrategy.READ_WRITE, region = "Book")` for caching entites as well
+## How Caching Works
 
-**Output sample (for MySQL with `IDENTITY` generator, `@NaturalIdCache` and `@Cache`):**\
-![](https://github.com/AnghelLeonard/Hibernate-SpringBoot/blob/master/HibernateSpringBootNaturalIdCache/Hibernate%20NaturalIdCache%20first%20query.png)
+* **`@NaturalIdCache`**: Caches the mapping between the natural ID (like an ISBN) and the entity's primary key (`id`).
+* **`@Cache`**: Caches the actual entity data in L2.
+* **`CacheConcurrencyStrategy.READ_WRITE`**: Best choice for entities that change occasionally. It uses soft locks to keep data safe without heavy overhead.
 
-![](https://github.com/AnghelLeonard/Hibernate-SpringBoot/blob/master/HibernateSpringBootNaturalIdCache/Hibernate%20NaturalIdCache%20second%20query.png)
+```java
+@Entity
+@Cacheable
+@NaturalIdCache(region = "BookIsbn")
+@Cache(usage = CacheConcurrencyStrategy.READ_WRITE, region = "Book")
+public class Book implements Serializable {
 
------------------------------------------------------------------------------------------------------------------------    
-<table>
-     <tr><td><b>If you need a deep dive into the performance recipes exposed in this repository then I am sure that you will love my book "Spring Boot Persistence Best Practices"</b></td><td><b>If you need a hand of tips and illustrations of 100+ Java persistence performance issues then "Java Persistence Performance Illustrated Guide" is for you.</b></td></tr>
-     <tr><td>
-<a href="https://www.apress.com/us/book/9781484256251"><p align="left"><img src="https://github.com/AnghelLeonard/Hibernate-SpringBoot/blob/master/Spring%20Boot%20Persistence%20Best%20Practices.jpg" height="500" width="450"/></p></a>
-</td><td>
-<a href="https://leanpub.com/java-persistence-performance-illustrated-guide"><p align="right"><img src="https://github.com/AnghelLeonard/Hibernate-SpringBoot/blob/master/Java%20Persistence%20Performance%20Illustrated%20Guide.jpg" height="500" width="450"/></p></a>
-</td></tr></table>
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
 
------------------------------------------------------------------------------------------------------------------------    
+    private String title;
+    private int price;
 
+    @NaturalId(mutable = false)
+    @Column(nullable = false, updatable = false, unique = true, length = 50)
+    private String isbn;
+}
+```
+
+## `IDENTITY` vs. `SEQUENCE` Caching Behavior
+
+How the entity enters the cache depends on your ID generator:
+
+| Generator | Behavior on Save (`persist`) | First Lookup by Natural ID |
+| :--- | :--- | :--- |
+| **`IDENTITY`** (MySQL) | Only caches `isbn -> id` (ID isn't known until after `INSERT`). | Hits cache for `id`, runs 1 `SELECT` to load the entity, then caches it (**read-through**). |
+| **`SEQUENCE`** (PostgreSQL) | Caches both `isbn -> id` and the full `Book` entity right away (**write-through**). | **0 database queries**—reads everything straight from L2 cache. |
+
+## Fetching from Cache
+
+```java
+// With SEQUENCE + L2 cache, this triggers zero SQL statements
+Optional<Book> foundBook = bookRepository.findBySimpleNaturalId("001-AR");
+```
