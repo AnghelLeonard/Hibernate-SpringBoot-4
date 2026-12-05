@@ -1,4 +1,4 @@
-# Item 85: Map Relationships in a Composite Key Using `@MapsId`
+# Item 86: Map Relationships in a Composite Key Using `@MapsId`
 
 Sometimes a child entity's composite primary key includes a foreign key to a parent entity (for example, an `Author` identified by `(publisher_id, name)`).
 
