@@ -1,116 +1,72 @@
----
+# Item 90: Use SQL Functions with Multiple Parameters in JPQL Queries
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Goal
+Call native database functions (like PostgreSQL `width_bucket()` or custom functions) inside JPQL/HQL queries without causing type-check errors.
 
 ---
 
-# 🔍 Key Concepts
+## The Problem
+Hibernate checks query types before running SQL. If you use an unknown function inside math (`*`, `+`) or comparisons (`>`, `=`), Hibernate throws a `SemanticException` because it thinks the return type is `Object`.
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
-
-```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+```sql
+-- Fails with SemanticException!
+SELECT b.title, b.price * width_bucket(b.price, 20, 65, 3) 
+FROM Book b
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+---
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## Solution 1: Standard JPQL `cast(function(...))`
+Wrap the function in `function()` and `cast()` so Hibernate knows the exact return type. Works in both `SELECT` and `WHERE`.
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+```sql
+-- In SELECT
+SELECT b.title, b.price,
+       b.price * cast(function('width_bucket', b.price, 20, 65, 3) AS Integer) AS loyaltyPoints
+FROM Book b
+
+-- In WHERE
+SELECT cast(function('slugify', b.title) AS String) 
+FROM Book b 
+WHERE cast(function('apply_discount', b.price, 10) AS Integer) > 25
+```
 
 ---
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## Solution 2: Hibernate Inline Type Hint
+Use Hibernate's shorter syntax `function('name' AS Type, ...)` instead of `cast()`.
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+```sql
+SELECT b.title, b.price,  
+       b.price * function('width_bucket' AS Integer, b.price, 20, 65, 3) AS loyaltyPoints
+FROM Book b
+```
 
 ---
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
+## Solution 3: Register Functions Globally (`FunctionContributor`)
+If you use a function often, register it once via `FunctionContributor`. Then you can call it directly like a built-in function.
 
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+```java
+public class CustomFunctionContributor implements FunctionContributor {
+    @Override
+    public void contributeFunctions(FunctionContributions fc) {
+        TypeConfiguration tc = fc.getTypeConfiguration();
+        BasicType<Integer> intType = tc.getBasicTypeRegistry().resolve(StandardBasicTypes.INTEGER);
 
----
+        // Register fixed-argument function
+        fc.getFunctionRegistry().registerPattern(
+            "width_bucket",
+            "width_bucket(?1, ?2, ?3, ?4)",
+            intType
+        );
+    }
+}
+```
 
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+**Clean JPQL query after registration:**
+```sql
+SELECT b.title, b.price,
+       b.price * width_bucket(b.price, 20, 65, 3) AS loyaltyPoints
+FROM Book b
+```
