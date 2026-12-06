@@ -1,116 +1,74 @@
----
+# Item 89: Map Calculated Persistent Properties via `@Generated`
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Goal
+Store a calculated value in a real database column and keep it updated automatically when rows are inserted or updated.
 
 ---
 
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+## 1. Java Entity Mapping (`@Generated`)
+Use Hibernate's `@Generated` annotation to tell Hibernate that the database computes this column on `INSERT` and `UPDATE`. Mark the column as read-only in Java (`insertable = false, updatable = false`).
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Entity
+public class Book implements Serializable {
+    private Double price;
+
+    @Generated(event = {INSERT, UPDATE})
+    @Column(insertable = false, updatable = false)
+    private Double discounted;
+
+    public Double getDiscounted() {
+        return discounted;
+    }
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+---
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## 2. Where to Put the Formula?
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+### Bad Way: `columnDefinition` in Java (Avoid)
+Putting SQL inside `@Column(columnDefinition = ...)` only works if Hibernate builds your tables (`ddl-auto=create`). It breaks database portability and should not be used in production.
+
+```java
+// Avoid in production!
+@Generated(event = {INSERT, UPDATE})
+@Column(insertable = false, updatable = false, 
+        columnDefinition = "DOUBLE AS (price - price * 0.25)")
+private Double discounted;
+```
+
+### Good Way: Database Generated Columns (Flyway / Liquibase)
+Define the generated column directly in your SQL table script using migration tools like Flyway or Liquibase.
+
+* **`VIRTUAL`:** Computed on the fly when read. Saves disk space. (Default in MySQL & PostgreSQL 18+).
+* **`STORED`:** Saved to disk on insert/update. Takes disk space, allows indexes/unique constraints in PostgreSQL.
+
+**PostgreSQL 18+ Example:**
+```sql
+CREATE TABLE "book" (
+  "id"         BIGINT NOT NULL,
+  "discounted" DOUBLE PRECISION GENERATED ALWAYS AS ("price" - "price" * 0.25),
+  "price"      DOUBLE PRECISION NOT NULL,
+  "isbn"       VARCHAR(255),
+  "title"      VARCHAR(255),
+  PRIMARY KEY ("id")
+);
+```
 
 ---
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## 3. How It Works at Runtime
+When you save or update a book, Hibernate automatically fetches the new calculated value back using `RETURNING`:
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+```sql
+INSERT INTO book (isbn, price, title, id) VALUES (?, ?, ?, ?) RETURNING discounted
+UPDATE book SET isbn=?, price=?, title=? WHERE id=? RETURNING discounted
+```
 
 ---
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+## Quick Rule of Thumb
+* **In-memory display:** Plain Java getter.
+* **Read-only SQL calculation:** `@Formula`.
+* **Filtering, sorting, or indexing in SQL:** Database generated column + `@Generated`.
