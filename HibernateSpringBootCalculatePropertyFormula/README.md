@@ -1,116 +1,82 @@
----
+# Item 88: Map Calculated Non-Persistent Properties
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Goal
+Calculate a field in Java (like a 25% discount) using data from existing database columns without saving that new field to the database.
 
 ---
 
-# 🔍 Key Concepts
+## 1. Quick JPA Approach (`@Transient` on Getter)
+Put `@Transient` on the getter method. Java calculates the value every time you call the method.
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+* **Pros:** Very simple to write.
+* **Cons:** Slow if the math is hard or if you call the getter many times.
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Transient
+public Double getDiscounted() {
+    return this.price - this.price * 0.25;
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+---
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## 2. Better JPA Approach (`@PostLoad`)
+Put `@Transient` on the field and calculate the value once right after loading the entity from the database.
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+* **Pros:** Fast, because the math happens only once when the row is loaded.
+* **Cons:** Requires a bit more code.
+
+```java
+@Entity
+public class Book implements Serializable {
+    private Double price;
+
+    @Transient
+    private Double discounted;
+
+    public Double getDiscounted() {
+        return discounted;
+    }
+
+    @PostLoad
+    private void postLoad() {
+        this.discounted = this.price - this.price * 0.25;
+    }
+}
+```
 
 ---
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## 3. Hibernate Approach (`@Formula`)
+Write an SQL expression inside `@Formula`. The database calculates the value during the `SELECT` query.
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+* **Important:** Use **database column names** (not Java field names) inside the formula.
+* **Pros:** Computed directly by the database at query time.
+* **Cons:** Specific to Hibernate (not standard JPA).
 
----
+```java
+@Entity
+public class Book implements Serializable {
+    private Double price;
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
+    @Formula("price - price * 0.25")
+    private Double discounted;
 
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+    @Transient
+    public Double getDiscounted() {
+        return discounted;
+    }
+}
+```
 
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
+**Generated SQL:**
+```sql
+SELECT b1_0.id, b1_0.price - b1_0.price * 0.25, b1_0.isbn, b1_0.price, b1_0.title 
+FROM book b1_0
+```
 
 ---
 
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+## Summary
+* Use **Java getters** or **`@PostLoad`** for simple in-memory display.
+* Use **`@Formula`** when you want the database to compute a read-only value in SQL.
