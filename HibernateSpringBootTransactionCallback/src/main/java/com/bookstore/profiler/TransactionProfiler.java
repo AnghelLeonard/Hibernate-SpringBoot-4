@@ -15,7 +15,7 @@ public class TransactionProfiler implements TransactionSynchronization {
     Logger logger = LoggerFactory.getLogger(this.getClass());
 
     @Before("@annotation(org.springframework.transaction.annotation.Transactional)")
-    public void registerTransactionSyncrhonization() {
+    public void registerTransactionSynchronization() {
         TransactionSynchronizationManager.registerSynchronization(this);
     }
 
