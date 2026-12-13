@@ -1,116 +1,44 @@
----
+# Item 97: How to Customize HikariCP Settings
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+## What It Means
+Spring Boot uses **HikariCP** as its default database connection pool. Default settings rarely fit high-traffic production workloads, so you should tune pool size, timeouts, and leak detection, and monitor metrics with **Spring Boot Actuator** or **FlexyPool**.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Key Takeaways
+* Setting `minimum-idle` equal to `maximum-pool-size` creates a fixed-size pool that avoids connection creation delays during traffic spikes.
+* Set `leak-detection-threshold` to catch connections that stay checked out for too long.
+* Monitor `hikaricp.connections.acquire`, `hikaricp.connections.pending`, and `hikaricp.connections.usage` via Actuator to spot pool bottlenecks.
+* Use tools like **FlexyPool** and load testing to empirically determine optimal pool settings.
 
----
+## Code Examples
 
-# 🔍 Key Concepts
+### 1. HikariCP Production-Style Configuration (`application.properties`)
+```properties
+# Pool Sizing (Fixed Size)
+spring.datasource.hikari.maximum-pool-size=10
+spring.datasource.hikari.minimum-idle=10
+spring.datasource.hikari.pool-name=MyAppPool
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
+# Timeouts (milliseconds)
+spring.datasource.hikari.connection-timeout=3000
+spring.datasource.hikari.validation-timeout=1000
+spring.datasource.hikari.max-lifetime=1740000
+spring.datasource.hikari.keepalive-time=300000
 
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
+# Behavior & Diagnostics
+spring.datasource.hikari.auto-commit=false
+spring.datasource.hikari.leak-detection-threshold=2000
 
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
-
-```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+# Optional: Prepared Statement Caching (Example for MySQL)
+spring.datasource.hikari.data-source-properties.cachePrepStmts=true
+spring.datasource.hikari.data-source-properties.prepStmtCacheSize=250
+spring.datasource.hikari.data-source-properties.prepStmtCacheSqlLimit=2048
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
-
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
-
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
-
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+### 2. Custom Connection Pool via `DataSourceBuilder` (Other Pools)
+```java
+@Bean
+@ConfigurationProperties("app.datasource")
+public DataSource dataSource() {
+    return DataSourceBuilder.create().build();
+}
+```
