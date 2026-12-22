@@ -1,116 +1,36 @@
----
+# Item 102: When and Why Offset Pagination May Become a Performance Penalty
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+## Overview
+Offset pagination (`LIMIT` / `OFFSET` or `OFFSET ... FETCH`) is supported out of the box in Spring Data via `Page<T>` and `Slice<T>`. While easy to implement and fast on small datasets, it degrades as tables grow and users navigate deeper into result sets.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## How Offset Index Traversal Works
+* **Linear Degradation ($O(M + K)$):** Even with a supporting B-tree index on the sort column, the database must traverse, count, and discard all $M$ preceding `OFFSET` rows before returning the requested $K$ rows.
+* **Keyset Comparison ($O(\log N + K)$):** Keyset pagination jumps directly to the last seen cursor via the B-tree index and reads only the next $K$ entries, maintaining nearly constant latency across deep pages.
 
----
+## Pros and Cons of Offset Pagination
 
-# 🔍 Key Concepts
+### Pros
+* **Arbitrary Page Jumps:** Allows jumping directly to any page number (e.g., Page 42), making it suitable for small datasets and admin back-office UIs.
+* **Simplicity:** Straightforward to understand and implement using Spring Data's `Pageable`.
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
+### Cons
+* **Page-Boundary Drift:** Because offset relies on row positions, concurrent inserts or deletes shift rows—causing users to see duplicate items or miss items across page transitions.
+* **Expensive `COUNT(*)` Queries:** Calculating total pages (`Page<T>`) triggers an extra `SELECT COUNT(*)` on every request, creating a major bottleneck on large tables in MVCC databases (such as PostgreSQL and MySQL InnoDB).
+* **Linear Slowdown at Scale:** Deep offsets force the database to scan and discard large numbers of skipped rows.
 
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
+## Best Practices in Spring Boot
+* **Always Specify a Deterministic `Sort`:** Never omit `ORDER BY` (and include a unique tie-breaker such as `id`).
+* **Filter Aggressively:** Provide strong search/filtering criteria so users rarely need to paginate beyond 3–5 pages.
+* **Use Stable DTO Serialization:** Avoid serializing `PageImpl` directly; configure `PagedModel` via `spring.data.web.pageable.page-serialization-mode=via_dto` or `@EnableSpringDataWebSupport(pageSerializationMode = VIA_DTO)`.
+* **Override Slow `countQuery`:** Strip unnecessary `JOIN`s from custom `@Query` count projections when safe to do so.
 
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
-
+## Quick Reference
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@GetMapping("/authors")
+public ResponseEntity<Page<Author>> fetchAuthors(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "10") int size,
+        @SortDefault(sort = "age", direction = Sort.Direction.DESC) Sort sort) {
+    return ResponseEntity.ok(bookstoreService.fetchNextPage(page, size, sort));
+}
 ```
-
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
-
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
-
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
-
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
