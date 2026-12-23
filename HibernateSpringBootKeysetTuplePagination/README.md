@@ -1,116 +1,43 @@
----
+# Item 105: How to Implement Keyset Pagination
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+## Overview
+Keyset pagination (also known as the seek method or cursor-based pagination) uses a `WHERE` filter anchored to the last seen record's sort values rather than a row offset, keeping query performance nearly constant ($O(\log N + K)$) as tables scale.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Pros and Cons
 
----
+### Pros
+* **Near-Constant Performance at Scale:** Uses a B-tree index lookup ($O(\log N)$) plus a fixed page read ($O(K)$), avoiding deep-page `OFFSET` scans.
+* **Stability Under Concurrent Inserts:** Anchoring to the last seen value prevents newly inserted rows at the top of a feed from shifting page boundaries and causing duplicate or skipped rows.
+* **Ideal for Infinite Scroll & Feeds:** Naturally fits chronological timelines, audit logs, and streaming APIs.
 
-# 🔍 Key Concepts
+### Cons
+* **No Arbitrary Page Jumps:** Users cannot jump directly to "Page 42"; navigation is sequential (forward/backward).
+* **Complex Multi-Column `WHERE` Clauses:** Bi-directional navigation requires flipping comparison operators (`<` vs. `>`) and sort directions.
+* **Strict Index Alignment Required:** Requires a multi-column (composite) B-tree index whose column order and `ASC`/`DESC` directions match the `ORDER BY` clause to avoid expensive runtime sorts (`Sort` / `filesort`).
 
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
+## Core SQL Idioms
 
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
-
-```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+### Idiom 1: ID-Only Keyset (Unique Sequential Primary Key)
+* Separate the first-page query from subsequent-page queries instead of using `WHERE :lid IS NULL OR id < :lid` to ensure predictable index range scans.
+```sql
+SELECT id, name, age FROM author
+WHERE id < :last_seen_id
+ORDER BY id DESC
+FETCH FIRST :size ROWS ONLY;
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+### Idiom 2: Composite Tuple Comparison (Non-Unique Sort Columns)
+* Pair non-unique sort columns (e.g., `created_at`) with a unique tie-breaker (`id`) and create a matching composite index:
+```sql
+CREATE INDEX idx_author_pagination ON author (created_at DESC, id DESC);
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+SELECT id, name, age, created_at FROM author
+WHERE (created_at, id) < (:last_created_at, :last_id)
+ORDER BY created_at DESC, id DESC
+FETCH FIRST :size ROWS ONLY;
+```
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
-
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+## Edge Cases & Mitigations
+* **Out-of-Order Transaction Commits:** Concurrent transactions can commit out of sequence/timestamp order, causing in-flight rows to be missed once the cursor advances.
+* **Clock Skew & Late-Arriving Events:** Generate timestamps in the database (`DEFAULT CURRENT_TIMESTAMP`) to prevent multi-server clock skew.
+* **Strict Completeness Workarounds:** Use a short **lookback window** (overlapping slightly behind the cursor with client deduplication) or **transaction-safe visibility bounds** using 64-bit epoch-extended `pg_current_xact_id()` (`xid8`) / `track_commit_timestamp = on` paired with `pg_snapshot_xmin(pg_current_snapshot())`.
