@@ -1,64 +1,34 @@
----
+# Item 114: How to Fix `HHH90003004`
 
-# 📘 Summary of Item 1: *Shaping an Effective `@OneToMany` Association*
+## Overview
+`HHH90003004` warns that Hibernate is paginating a collection fetch join in JVM memory rather than on the database—risking `OutOfMemoryError` on large tables.
 
-Item 1 explains how to correctly design and optimize a **bidirectional `@OneToMany` / `@ManyToOne`** relationship in JPA/Hibernate, using the classic **Author → Book** example. The goal is to avoid unnecessary SQL operations, maintain consistency, and ensure good performance.
+## 1. Fail Fast in Production
+Enable Hibernate's fail-on-memory-pagination flag so risky queries throw an immediate exception instead of silently exhausting heap memory:
+```properties
+spring.jpa.properties.hibernate.query.fail_on_pagination_over_collection_fetch=true
+```
 
-### **Key Best Practices**
-
-### **1. Prefer Bidirectional Over Unidirectional**
-- A bidirectional mapping (`Author` ↔ `Book`) avoids the inefficiencies of a unidirectional `@OneToMany`.
-- The `@ManyToOne` side controls the foreign key, making operations cheaper.
-
-### **2. Cascade Only From Parent to Child**
-- Use cascading on the parent (`Author`) side:
-  - `@OneToMany(cascade = CascadeType.ALL)`
-- **Never** cascade from child to parent (`@ManyToOne`), as it signals poor domain design.
-
-### **3. Always Set `mappedBy` on the Parent**
-- `mappedBy = "author"` tells Hibernate that the `Book.author` field owns the relationship.
-- Prevents Hibernate from creating a join table.
-
-### **4. Use `orphanRemoval = true`**
-- Automatically deletes child entities removed from the parent’s collection.
-- Ensures no “orphan” rows remain in the database.
-
-### **5. Keep Both Sides in Sync**
-Use helper methods on the parent:
+## 2. Portable Two-Query Pagination Pattern
+1. **Query 1:** Fetch a paginated slice of parent IDs (`Page<Long>` or `List<Tuple>` with `COUNT(*) OVER()`).
+2. **Query 2:** Fetch the full entity graphs for those IDs via `JOIN FETCH` or `@EntityGraph` using `WHERE a.id IN :ids`.
 
 ```java
-public void addBook(Book book) {
-    books.add(book);
-    book.setAuthor(this);
+@Transactional(readOnly = true)
+public Page<Author> fetchPageOfAuthorsWithBooksByGenre(int page, int size) {
+    Pageable pageable = PageRequest.of(
+            page, size, Sort.by(Sort.Direction.ASC, "name", "id"));
+    Page<Long> pageOfIds = authorRepository.fetchPageOfIdsByGenre("Anthology", pageable);
+
+    if (pageOfIds.isEmpty()) {
+        return Page.empty(pageable);
+    }
+
+    List<Author> authors = authorRepository.fetchWithBooksJoinFetch(pageOfIds.getContent());
+    return new PageImpl<>(authors, pageable, pageOfIds.getTotalElements());
 }
 ```
 
-This prevents inconsistent state in the persistence context.
-
-### **6. Override `equals()` and `hashCode()` on the Child**
-- Implement these methods in the child (`Book`) using the identifier.
-- Ensures correct behavior in collections and during state transitions.
-
-### **7. Use Lazy Fetching**
-- `@OneToMany` is lazy by default.
-- Explicitly set `@ManyToOne(fetch = FetchType.LAZY)` to avoid unnecessary eager loads.
-
-### **8. Be Careful With `toString()`**
-- Avoid referencing lazy-loaded associations inside `toString()`.
-- Doing so triggers extra SQL queries.
-
----
-
-## **Overall Takeaway**
-A well‑designed bidirectional `@OneToMany` association:
-
-- avoids extra tables,
-- minimizes SQL operations,
-- keeps the domain model consistent,
-- and performs significantly better than a unidirectional `@OneToMany`.
-
-Item 1 provides a complete template for implementing this pattern correctly.
------------------------------------------------------------------------------------------------------------------------
-
------------------------------------------------------------------------------------------------------------------------    
-
+## Key Safeguards
+* **Guard Empty Lists & Bound `IN (?)` Size:** Always check `isEmpty()` before running `WHERE a.id IN :ids`, and cap `spring.data.web.pageable.max-page-size` so the `IN` list never exceeds database bind-parameter limits (e.g., Oracle's 1,000-element limit).
+* **Do Not Mix `JOIN FETCH` with `COUNT(*) OVER()`:** Row multiplication from collection joins distorts window counts; keep `COUNT(*) OVER()` on the parent-ID query instead.
