@@ -1,64 +1,25 @@
----
+# Item 112: How to Apply Keyset Pagination to JOINs
 
-# 📘 Summary of Item 1: *Shaping an Effective `@OneToMany` Association*
+## Overview
+When applying single-query keyset pagination directly over a flattened `JOIN` (`Author` -> `Book`) without `JOIN FETCH`, a parent entity's children can span across a page boundary. Using only `lastAuthorId` as the cursor will drop the remaining child rows of that parent on the next page.
 
-Item 1 explains how to correctly design and optimize a **bidirectional `@OneToMany` / `@ManyToOne`** relationship in JPA/Hibernate, using the classic **Author → Book** example. The goal is to avoid unnecessary SQL operations, maintain consistency, and ensure good performance.
-
-### **Key Best Practices**
-
-### **1. Prefer Bidirectional Over Unidirectional**
-- A bidirectional mapping (`Author` ↔ `Book`) avoids the inefficiencies of a unidirectional `@OneToMany`.
-- The `@ManyToOne` side controls the foreign key, making operations cheaper.
-
-### **2. Cascade Only From Parent to Child**
-- Use cascading on the parent (`Author`) side:
-  - `@OneToMany(cascade = CascadeType.ALL)`
-- **Never** cascade from child to parent (`@ManyToOne`), as it signals poor domain design.
-
-### **3. Always Set `mappedBy` on the Parent**
-- `mappedBy = "author"` tells Hibernate that the `Book.author` field owns the relationship.
-- Prevents Hibernate from creating a join table.
-
-### **4. Use `orphanRemoval = true`**
-- Automatically deletes child entities removed from the parent’s collection.
-- Ensures no “orphan” rows remain in the database.
-
-### **5. Keep Both Sides in Sync**
-Use helper methods on the parent:
+## Solution: Composite `(parentId, childId)` Cursor
+* Include both the parent identifier and the child identifier in the `ORDER BY` clause and the tuple `WHERE` comparison so traversal resumes at the exact child record where the previous page stopped.
 
 ```java
-public void addBook(Book book) {
-    books.add(book);
-    book.setAuthor(this);
-}
+@Query("""
+        SELECT new com.bookstore.dto.AuthorBookFlatDto(
+            a.id, a.name, a.age, b.id, b.title, b.isbn
+        )
+        FROM Author a
+        JOIN a.books b
+        WHERE a.genre = :genre
+          AND (a.id, b.id) > (:lastAuthorId, :lastBookId)
+        ORDER BY a.id ASC, b.id ASC
+        """)
+List<AuthorBookFlatDto> fetchNextPageOfDto(
+        @Param("genre") String genre,
+        @Param("lastAuthorId") Long lastAuthorId,
+        @Param("lastBookId") Long lastBookId,
+        Limit limit);
 ```
-
-This prevents inconsistent state in the persistence context.
-
-### **6. Override `equals()` and `hashCode()` on the Child**
-- Implement these methods in the child (`Book`) using the identifier.
-- Ensures correct behavior in collections and during state transitions.
-
-### **7. Use Lazy Fetching**
-- `@OneToMany` is lazy by default.
-- Explicitly set `@ManyToOne(fetch = FetchType.LAZY)` to avoid unnecessary eager loads.
-
-### **8. Be Careful With `toString()`**
-- Avoid referencing lazy-loaded associations inside `toString()`.
-- Doing so triggers extra SQL queries.
-
----
-
-## **Overall Takeaway**
-A well‑designed bidirectional `@OneToMany` association:
-
-- avoids extra tables,
-- minimizes SQL operations,
-- keeps the domain model consistent,
-- and performs significantly better than a unidirectional `@OneToMany`.
-
-Item 1 provides a complete template for implementing this pattern correctly.
------------------------------------------------------------------------------------------------------------------------
-
------------------------------------------------------------------------------------------------------------------------    
-
