@@ -1,116 +1,41 @@
----
+# Item 135: Versioned Optimistic Locking and Detached Entities
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+Versioned optimistic locking (`@Version`) works across detached entities because the version number travels with the Java object after the Persistence Context closes. Versionless optimistic locking does **not**, because Hibernate loses track of the entity's original snapshot once it detaches.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## How Detached Merge Conflicts Happen
 
----
+Consider three separate transactions running one after another against `Inventory` (`id = 1`, `quantity = 10`, `version = 0`):
 
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+1. **Transaction A** loads the entity and returns it. The Persistence Context closes, leaving `firstInventory` detached with `version = 0`.
+2. **Transaction B** loads the same row, deducts 1 book, and commits. The database now has `quantity = 9` and `version = 1`.
+3. **Transaction C** calls `inventoryRepository.save(firstInventory)` to merge the detached object from Transaction A.
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+// Transaction A: returns a detached entity (version = 0)
+public Inventory firstTransactionFetchesAndReturn() {
+    return inventoryRepository.findById(1L).orElseThrow();
+}
+
+// Transaction B: modifies the row and bumps version to 1
+@Transactional
+public void secondTransactionFetchesAndReturn() {
+    Inventory secondInventory = inventoryRepository.findById(1L).orElseThrow();
+    if ((secondInventory.getQuantity() - 2) >= 0) {
+        secondInventory.setQuantity(secondInventory.getQuantity() - 1);
+    }
+}
+
+// Transaction C: merges the stale detached entity -> throws ObjectOptimisticLockingFailureException
+public void thirdTransactionMergesAndUpdates(Inventory firstInventory) {
+    inventoryRepository.save(firstInventory); // calls EntityManager#merge() behind the scenes
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+## What Happens Under the Hood
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+When `save()` calls `EntityManager#merge()`, Hibernate fetches the current database row (`version = 1`), compares it against the incoming detached object (`version = 0`), sees the mismatch, and immediately throws `ObjectOptimisticLockingFailureException`.
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+* **Important:** Never wrap a `merge()` method in an automatic retry loop. Every retry will pass the exact same stale detached object and fail over and over again.
 
 ---
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+<sub>*Generated by AI based on Chapter 14: Understanding Concurrency Control in JPA.*</sub>
