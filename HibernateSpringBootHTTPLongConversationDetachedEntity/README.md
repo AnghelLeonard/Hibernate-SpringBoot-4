@@ -1,116 +1,76 @@
----
+# Item 136: Optimistic Locking in Long HTTP Conversations
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+A **long conversation** (or application-level transaction) happens when a user's workflow spans multiple HTTP requests—like loading a form (`GET`), thinking for five minutes, and submitting changes (`POST`), or stepping through a multi-page checkout wizard.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+Because HTTP is stateless, each request runs in its own physical database transaction. Storing the detached entity in the HTTP session (via Spring's `@SessionAttributes`) and annotating it with `@Version` ensures that if two admins edit the same record at once, the second one gets a clean warning instead of silently overwriting the first admin's work.
 
----
+## Spring MVC Example (`@SessionAttributes` + `@Version`)
 
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+### 1. Load the Entity (`GET`)
+The controller fetches the `Inventory` entity and stores the detached instance in the HTTP session:
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Controller
+@SessionAttributes({BookstoreController.INVENTORY_ATTR})
+public class BookstoreController {
+
+    protected static final String INVENTORY_ATTR = "inventory";
+    private static final String BINDING_RESULT =
+        "org.springframework.validation.BindingResult." + INVENTORY_ATTR;
+
+    private final BookstoreService bookstoreService;
+
+    public BookstoreController(BookstoreService bookstoreService) {
+        this.bookstoreService = bookstoreService;
+    }
+
+    @GetMapping("/load/{id}")
+    public String fetchInventory(@PathVariable Long id, Model model) {
+        if (!model.containsAttribute(BINDING_RESULT)) {
+            model.addAttribute(INVENTORY_ATTR,
+                bookstoreService.fetchInventoryById(id));
+        }
+        return "index";
+    }
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+### 2. Merge and Catch Conflicts (`POST`)
+When the user submits the form, Spring binds the new inputs onto the session-stored detached entity and calls `updateInventory()`. If another user saved changes first, we catch `OptimisticLockingFailureException` and ask the user to reload:
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+```java
+    @PostMapping("/update")
+    public String updateInventory(
+            @Validated @ModelAttribute(INVENTORY_ATTR) Inventory inventory,
+            BindingResult bindingResult,
+            RedirectAttributes redirectAttributes,
+            SessionStatus sessionStatus) {
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+        if (!bindingResult.hasErrors()) {
+            try {
+                Inventory updatedInventory = bookstoreService.updateInventory(inventory);
+                redirectAttributes.addFlashAttribute("updatedInventory", updatedInventory);
+            } catch (OptimisticLockingFailureException e) {
+                bindingResult.reject("", "Another user updated the data. Press the link above to reload it.");
+            }
+        }
 
----
+        if (bindingResult.hasErrors()) {
+            redirectAttributes.addFlashAttribute(BINDING_RESULT, bindingResult);
+            return "redirect:load/" + inventory.getId();
+        }
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+        sessionStatus.setComplete();
+        return "redirect:success";
+    }
+}
+```
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+## Why to Avoid `PersistenceContextType.EXTENDED` in Spring
 
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
+Instead of detached entities, JPA offers an Extended Persistence Context that stays open across requests. In Spring applications, avoid it because:
+* **Not thread-safe:** Spring services are singletons, so concurrent requests can collide inside a shared extended `EntityManager`.
+* **`readOnly` doesn't block writes:** Unflushed changes from earlier steps still flush to the database when a later writable transaction commits.
+* **Memory leaks:** Entities stay cached in memory until cleared, hurting dirty-checking speed and risking `OutOfMemoryError`.
 
 ---
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+<sub>*Generated by AI based on Chapter 14: Understanding Concurrency Control in JPA.*</sub>
