@@ -1,116 +1,73 @@
----
+# Item 134: How to Handle Optimistic Locking
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+Optimistic locking lets multiple transactions read and edit data at the same time without blocking each other. Instead of locking database rows up front, Hibernate checks right before committing whether another transaction changed the data behind your back. If someone else got there first, Hibernate throws an `OptimisticLockException` (wrapped by Spring as `ObjectOptimisticLockingFailureException`) to stop a lost update.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## 1. Versioned Optimistic Locking (`@Version`)
 
----
+The most common way to use optimistic locking is adding a `@Version` field to your entity. Hibernate automatically increments this number every time the row is updated.
 
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+* **Tip:** Stick to `int` or `Integer`. A `short` maxes out at `32,767`, which a busy table can hit surprisingly fast—and saving 2 bytes per row is rarely worth the risk of an overflow.
+* **No setter needed:** Hibernate manages the version column itself, so leave out `setVersion()`.
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Entity
+public class Inventory implements Serializable {
+
+    @Id
+    private Long id;
+
+    private String title;
+    private int quantity;
+
+    @Version
+    private Integer version;
+
+    public Integer getVersion() {
+        return version;
+    }
+    // getters and setters for id, title, quantity
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+When two users load the same book at `version = 0` and try to deduct stock at the same time:
+1. **Buyer 1** commits first (`UPDATE inventory SET quantity = 8, version = 1 WHERE id = 1 AND version = 0`).
+2. **Buyer 2** tries to run the same update with `version = 0`, matches `0` rows, and fails with `ObjectOptimisticLockingFailureException`.
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## 2. Versionless Optimistic Locking (`@DynamicUpdate`)
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+If you cannot add a `@Version` column to a table, Hibernate can compare the original column values inside the `UPDATE ... WHERE` clause instead. This requires `@DynamicUpdate` so Hibernate builds the `SET` and `WHERE` clauses dynamically at runtime.
 
----
+```java
+@Entity
+@DynamicUpdate
+@OptimisticLocking(type = OptimisticLockType.DIRTY)
+public class Inventory implements Serializable {
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+    @Id
+    private Long id;
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+    private String title;
+    private int quantity;
 
----
+    // Excluded from the WHERE clause check
+    @OptimisticLock(excluded = true)
+    private String lastAuditedBy;
+}
+```
 
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
+* **`OptimisticLockType.DIRTY`:** Only checks the columns that changed during the transaction.
+* **`OptimisticLockType.ALL`:** Checks every column on the entity.
+* **`@OptimisticLock(excluded = true)`:** Updates the column in the `SET` clause, but leaves it out of the `WHERE` check so non-critical metadata changes don't cause lock failures.
+* **Caveat:** Versionless locking only works while the Persistence Context stays open. It does **not** work with detached entities.
 
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+## 3. How to Handle Conflicts
 
----
+The best fix is reducing collisions in the first place: keep transactions short, split massive tables into smaller ones, or use direct atomic updates (`UPDATE inventory SET quantity = quantity - 1 WHERE id = :id AND quantity > 0`) for simple counters.
 
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
+When an `ObjectOptimisticLockingFailureException` does happen, choose one of two paths:
 
-All benefit from session-level repeatable reads.
+* **Automated Retries (APIs & Background Jobs):** Don't just retry the flush—that keeps failing on the same stale snapshot. Discard the transaction, fetch the fresh row, re-check your business rules, and try again (for example, using Spring's `@Retryable` with backoff and jitter). For public checkout APIs, pair retries with **idempotency keys** so a timed-out client retry doesn't place two separate orders.
+* **User Intervention (Human UIs):** Never silently overwrite what a user spent five minutes typing. Return an HTTP `409 Conflict` or a friendly warning, keep their form inputs intact, and let them review the fresh data before resubmitting.
 
 ---
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+<sub>*Generated by AI based on Chapter 14: Understanding Concurrency Control in JPA.*</sub>

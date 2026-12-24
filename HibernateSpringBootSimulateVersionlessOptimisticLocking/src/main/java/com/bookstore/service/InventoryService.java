@@ -20,7 +20,7 @@ public class InventoryService {
 
         if (delayMs > 0) {
             try {
-                Thread.sleep(delayMs); // forces both threads to hold the same @Version before committing
+                Thread.sleep(delayMs); 
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
             }

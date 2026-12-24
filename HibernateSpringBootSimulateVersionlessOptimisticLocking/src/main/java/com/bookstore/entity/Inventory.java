@@ -18,7 +18,7 @@ public class Inventory implements Serializable {
     private Long id;
 
     private String title;
-    private int quantity;
+    private int quantity;    
 
     public Long getId() {
         return id;
@@ -42,5 +42,5 @@ public class Inventory implements Serializable {
 
     public void setQuantity(int quantity) {
         this.quantity = quantity;
-    }
+    }   
 }
