@@ -1,116 +1,46 @@
----
+# Item 137: Incrementing a Parent's Version When Only Child Rows Change
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+By default, inserting or updating a child entity (like adding an `InvoiceItem` or a `Modification`) does **not** touch the parent row (`Invoice` or `Chapter`). That means the parent's `@Version` stays unchanged, leaving aggregate rules—like a `$1,000` invoice credit limit or a plane's seat capacity—vulnerable to race conditions.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+You can force Hibernate to bump the parent's version even when the parent itself wasn't modified using **`OPTIMISTIC_FORCE_INCREMENT`** or **`PESSIMISTIC_FORCE_INCREMENT`**.
 
----
+## 1. `OPTIMISTIC_FORCE_INCREMENT` (Bumps Version at Commit)
 
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+Hibernate reads the parent normally and runs `UPDATE chapter SET version = ? WHERE id = ? AND version = ?` right before committing the transaction.
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Repository
+@Transactional(readOnly = true)
+public interface InvoiceRepository extends JpaRepository<Invoice, Long> {
+
+    @Lock(LockModeType.OPTIMISTIC_FORCE_INCREMENT)
+    @Query("SELECT i FROM Invoice i WHERE i.id = :id")
+    Optional<Invoice> findByIdWithForceIncrement(@Param("id") Long id);
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+* **Real-world use case (B2B Credit Limit):** Two API calls try to add a `$700` laptop and a `$600` monitor to an invoice with a `$1,000` limit at the exact same millisecond. Both load `Invoice` at `version = 0` and see `$0` existing items. Request A commits first and bumps `version` to `1`. Request B fails with `ObjectOptimisticLockingFailureException` at commit—and if retried, sees the `$700` item and cleanly rejects the `$600` monitor.
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## 2. `PESSIMISTIC_FORCE_INCREMENT` (Locks & Bumps Version Immediately)
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+Unlike the optimistic variant, `PESSIMISTIC_FORCE_INCREMENT` acquires a database row lock (`SELECT ... FOR UPDATE` / `FOR NO KEY UPDATE`) and increments the version **immediately** when the entity is fetched.
 
----
+```java
+@Repository
+@Transactional(readOnly = true)
+public interface FlightRepository extends JpaRepository<Flight, Long> {
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+    @Lock(LockModeType.PESSIMISTIC_FORCE_INCREMENT)
+    @QueryHints({
+        @QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000")
+    })
+    @Query("SELECT f FROM Flight f WHERE f.id = :id")
+    Optional<Flight> findByIdWithForceIncrement(@Param("id") Long id);
+}
+```
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+* **Real-world use case (Flight Booking vs. Plane Swap):** A gate agent loads `Flight` (`version = 0`) to reduce seat capacity. Before the agent saves, a passenger books the last seat using `findByIdWithForceIncrement()`, which locks the `Flight` row and bumps `version` to `1` right away. When the gate agent tries to commit the smaller plane capacity, Hibernate throws `ObjectOptimisticLockingFailureException`.
+* **Always set a lock timeout (or `NOWAIT`):** Default database lock timeouts can last 30+ seconds. Short timeouts prevent blocked threads from exhausting your connection pool under heavy load.
 
 ---
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+<sub>*Generated by AI based on Chapter 14: Understanding Concurrency Control in JPA.*</sub>
