@@ -1,116 +1,59 @@
----
+# Item 140: How to Efficiently Use Single Table Inheritance
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
+The single table inheritance (`InheritanceType.SINGLE_TABLE`) is the default JPA strategy. Conforming to this strategy, all the classes in an inheritance hierarchy are represented via a single table in the database (`book`), which includes a discriminator column (`dtype`) so Hibernate can map result sets to the associated subclass instances.
 
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
+## Entity Mapping & Memory Optimization
 
----
-
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+By default, the discriminator column is `VARCHAR(31)` holding entity names. Changing it to a `SMALLINT` integer discriminator significantly reduces memory footprint (e.g., ~1.14 MB instead of ~3.24 MB across 600,000 rows):
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Entity
+@Inheritance(strategy = InheritanceType.SINGLE_TABLE)
+@DiscriminatorColumn(
+    discriminatorType = DiscriminatorType.INTEGER,
+    columnDefinition = "SMALLINT"
+)
+@DiscriminatorValue("1")
+public class Book implements Serializable { ... }
+
+@Entity
+@DiscriminatorValue("2")
+public class Paperback extends Book implements Serializable { ... }
+
+@Entity
+@DiscriminatorValue("3")
+public class Ebook extends Book implements Serializable { ... }
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+> **Legacy Databases:** If you have to use the `SINGLE_TABLE` strategy with a legacy database that lacks a discriminator column and cannot alter table definitions, use `@DiscriminatorFormula` to define a derived value as the inheritance discriminator column.
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## Querying & Repository Design
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+* **Shared Queries via `@NoRepositoryBean`:** Define common queries (`findByTitle`, `fetchByIsbn`) once in a `BookBaseRepository<T extends Book>` interface so `BookRepository`, `EbookRepository`, and `PaperbackRepository` inherit them without duplication:
+  ```java
+  @NoRepositoryBean
+  public interface BookBaseRepository<T extends Book> extends JpaRepository<T, Long> {
+      T findByTitle(String title);
 
----
+      @Query(value = "SELECT b FROM #{#entityName} AS b WHERE b.isbn = ?1")
+      T fetchByIsbn(String isbn);
+  }
+  ```
+* **Dedicated Subclass Repositories:** Querying via `EbookRepository` or `PaperbackRepository` automatically appends the `dtype` filter (`WHERE p1_0.dtype=2`).
+* **Filtering Associations with `EXISTS`:** When fetching parent entities (`Author`) that have matching child subtypes without loading the books, prefer `EXISTS` over `JOIN`:
+  ```java
+  @Query("SELECT a FROM Author a WHERE EXISTS (SELECT 1 FROM Ebook eb WHERE eb.author = a AND eb.format = 'kindle')")
+  public List<Author> fetchAuthorsHavingEbooksKindleExists();
+  ```
 
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
+## Pros & Cons
 
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
-
----
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
+* **Pros:**
+  * Reads and writes are fast because all data resides in one single table (no `JOIN` or `UNION` operations).
+  * `@ManyToOne`, `@OneToOne`, and `@OneToMany` associations are efficient and require only a single foreign key.
+  * Base class attributes can enforce database-level `NOT NULL` constraints.
+* **Cons:**
+  * Subclass-specific columns (`format`, `size_in`, `weight_lbs`) must remain nullable at the SQL level—enforce integrity via `@NotNull` Bean Validation, database `CHECK` constraints, or triggers.
 
 ---
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+<sub>*Generated by AI based on Chapter 16: Designing JPA Inheritance Hierarchies.*</sub>
