@@ -1,116 +1,38 @@
----
+# Item 139: How `PESSIMISTIC_WRITE` Interacts with `UPDATE`, `DELETE`, and `INSERT`
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
-
----
-
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+When Transaction A holds a `PESSIMISTIC_WRITE` lock on a row (e.g., via `findById()`), here is how concurrent `UPDATE`, `DELETE`, and `INSERT` operations in Transaction B behave.
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Repository
+@Transactional(readOnly = true)
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+
+    @Override
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Author> findById(Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    List<Author> findByAgeBetween(int start, int end);
+
+    @Modifying
+    @Query("UPDATE Author SET genre = ?1 WHERE id = ?2")
+    void updateGenre(String genre, long id);
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+## 1. Concurrent `UPDATE` -> Blocked
+* **Scenario:** Transaction A locks `Author(1)` for 10 seconds. Transaction B starts 2 seconds later and runs `updateGenre("Horror", 1L)`.
+* **Result:** Transaction B blocks at the `UPDATE` statement until Transaction A commits (or Transaction B hits its timeout).
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## 2. Concurrent `DELETE` -> Blocked
+* **Scenario:** Transaction A locks `Author(1)` for 10 seconds. Transaction B calls `deleteById(1L)`.
+* **Result:** Transaction B's plain `SELECT` runs immediately (thanks to MVCC), then blocks at `DELETE FROM author WHERE id = ?` until Transaction A releases its exclusive lock.
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
-
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+## 3. Concurrent `INSERT` -> Depends on Database & Isolation Level
+* **Scenario:** Transaction A runs `findByAgeBetween(40, 50)` with `PESSIMISTIC_WRITE`. While Transaction A is still open, Transaction B inserts a brand-new `Author` with `age = 43`.
+* **Result:**
+  * **PostgreSQL (`READ COMMITTED` default):** Row-level locks only lock *existing* rows returned by the query—there are no gap locks. Transaction B's `INSERT` succeeds right away without waiting, which means Transaction A could see a **phantom read** if it re-runs the range query (use `SERIALIZABLE` isolation if you need to prevent that).
+  * **MySQL / InnoDB (`REPEATABLE READ` default):** InnoDB uses **Next-Key Locks** (record lock + gap lock), which blocks Transaction B from inserting `age = 43` inside the `40..50` range until Transaction A finishes. Switching MySQL to `READ COMMITTED` disables gap locking for normal range scans.
 
 ---
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+<sub>*Generated by AI based on Chapter 14: Understanding Concurrency Control in JPA.*</sub>
