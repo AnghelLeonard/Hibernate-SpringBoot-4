@@ -47,17 +47,20 @@ public class Inventory implements Serializable {
     private Long id;
 
     private String title;
-    private int quantity;
-
-    // Excluded from the WHERE clause check
-    @OptimisticLock(excluded = true)
-    private String lastAuditedBy;
+    private int quantity;    
 }
 ```
 
 * **`OptimisticLockType.DIRTY`:** Only checks the columns that changed during the transaction.
 * **`OptimisticLockType.ALL`:** Checks every column on the entity.
 * **`@OptimisticLock(excluded = true)`:** Updates the column in the `SET` clause, but leaves it out of the `WHERE` check so non-critical metadata changes don't cause lock failures.
+
+```java
+// Excluded from the WHERE clause check
+@OptimisticLock(excluded = true)
+private String lastAuditedBy;
+```
+
 * **Caveat:** Versionless locking only works while the Persistence Context stays open. It does **not** work with detached entities.
 
 ## 3. How to Handle Conflicts
