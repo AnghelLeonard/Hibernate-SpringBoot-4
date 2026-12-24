@@ -1,6 +1,6 @@
 # Item 131: How to "Rewrite" a Query
 
-* **Core Idea:** Spring Data's `QueryRewriter` lets you modify a SQL or JPQL string right before execution—useful for injecting database-specific hints or toggling MySQL Full-Text Search modes (`IN NATURAL LANGUAGE MODE` vs. `IN BOOLEAN MODE`) cleanly.
+* **Core Idea:** Spring Data's `QueryRewriter` lets you modify a SQL or JPQL string right before execution—useful for injecting database-specific hints (e.g., toggling MySQL Full-Text Search modes (`IN NATURAL LANGUAGE MODE` vs. `IN BOOLEAN MODE`)).
 
 ```java
 @NativeQuery(value = """
