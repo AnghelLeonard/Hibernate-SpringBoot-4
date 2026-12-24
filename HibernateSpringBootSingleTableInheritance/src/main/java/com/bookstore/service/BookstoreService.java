@@ -220,8 +220,8 @@ public class BookstoreService {
         authors.forEach(author -> System.out.println(author.getBooks()));
     }
     
-    public void fetchAuthorsHavingEbooksKindleTreat() {
-        List<Author> authors = authorRepository.fetchAuthorsHavingEbooksKindleTreat();
+    public void fetchAuthorsHavingEbooksKindleExists() {
+        List<Author> authors = authorRepository.fetchAuthorsHavingEbooksKindleExists();
         System.out.println(authors);
         // authors.forEach(author -> System.out.println(author.getBooks())); // LazyInitializationException 
     }

@@ -77,14 +77,14 @@ public class MainApplication {
             System.out.println("\n\nfetchAuthorsWithEbooksTreat():");
             bookstoreService.fetchAuthorsWithEbooksTreat();
             
-            System.out.println("\n\nfetchAuthorsNoBooksTreat():");
-            bookstoreService.fetchAuthorsNoBooksTreat();
+            System.out.println("\n\nfetchAuthorsNoBooksExists():");
+            bookstoreService.fetchAuthorsNoBooksExists();
             
-            System.out.println("\n\nfetchAuthorsNoBooksFormatTreat:");
-            bookstoreService.fetchAuthorsNoBooksFormatTreat();
+            System.out.println("\n\nfetchAuthorsNoBooksFormatExists:");
+            bookstoreService.fetchAuthorsNoBooksFormatExists();
             
-            System.out.println("\n\nfetchAuthorsNoBooksTitleTreat:");
-            bookstoreService.fetchAuthorsNoBooksTitleTreat();
+            System.out.println("\n\nfetchAuthorsNoBooksTitleExists:");
+            bookstoreService.fetchAuthorsNoBooksTitleExists();
         };
     }
 }

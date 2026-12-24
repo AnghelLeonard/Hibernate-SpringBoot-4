@@ -80,8 +80,8 @@ public class MainApplication {
             System.out.println("\n\nfetchAuthorsAndEbooksKindleTreat():");
             bookstoreService.fetchAuthorsAndEbooksKindleTreat();
             
-            System.out.println("\n\nfetchAuthorsHavingEbooksKindleTreat():");
-            bookstoreService.fetchAuthorsHavingEbooksKindleTreat();
+            System.out.println("\n\nfetchAuthorsHavingEbooksKindleExists():");
+            bookstoreService.fetchAuthorsHavingEbooksKindleExists();
             
             System.out.println("\n\nfetchAuthorsHavingEbooksTreat():");
             bookstoreService.fetchAuthorsHavingEbooksTreat();   

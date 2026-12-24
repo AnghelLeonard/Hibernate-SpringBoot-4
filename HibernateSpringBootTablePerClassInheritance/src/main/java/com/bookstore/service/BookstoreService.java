@@ -212,20 +212,20 @@ public class BookstoreService {
         authors.forEach(author -> System.out.println(author.getBooks()));
     }
     
-    public void fetchAuthorsNoBooksTreat() {
-        List<Author> authors = authorRepository.fetchAuthorsNoBooksTreat();
+    public void fetchAuthorsNoBooksExists() {
+        List<Author> authors = authorRepository.fetchAuthorsNoBooksExists();
         System.out.println(authors);
         // authors.forEach(author -> System.out.println(author.getBooks())); // LazyInitializationException
     }
 
-    public void fetchAuthorsNoBooksFormatTreat() {
-        List<Author> authors = authorRepository.fetchAuthorsNoBooksFormatTreat("kindle");
+    public void fetchAuthorsNoBooksFormatExists() {
+        List<Author> authors = authorRepository.fetchAuthorsNoBooksFormatExists("kindle");
         System.out.println(authors);
         // authors.forEach(author -> System.out.println(author.getBooks())); // LazyInitializationException
     }
     
-    public void fetchAuthorsNoBooksTitleTreat() {
-        List<Author> authors = authorRepository.fetchAuthorsNoBooksTitleTreat("Anthology myths");
+    public void fetchAuthorsNoBooksTitleExists() {
+        List<Author> authors = authorRepository.fetchAuthorsNoBooksTitleExists("Anthology myths");
         System.out.println(authors);
         // authors.forEach(author -> System.out.println(author.getBooks())); // LazyInitializationException
     }

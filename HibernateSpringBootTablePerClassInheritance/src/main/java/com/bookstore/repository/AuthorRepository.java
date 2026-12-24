@@ -19,12 +19,12 @@ public interface AuthorRepository extends JpaRepository<Author, Long> {
     @Query("SELECT a FROM Author a JOIN FETCH a.books b JOIN TREAT(b as Ebook) eb")
     public List<Author> fetchAuthorsWithEbooksTreat();
     
-    @Query("SELECT a FROM Author a JOIN TREAT(a.books as Ebook)")
-    public List<Author> fetchAuthorsNoBooksTreat(); 
+    @Query("SELECT a FROM Author a WHERE EXISTS (SELECT 1 FROM Ebook eb WHERE eb.author = a)")
+    public List<Author> fetchAuthorsNoBooksExists(); 
     
-    @Query("SELECT a FROM Author a JOIN TREAT(a.books as Ebook) eb WHERE eb.format = ?1")
-    public List<Author> fetchAuthorsNoBooksFormatTreat(String format);
+    @Query("SELECT a FROM Author a WHERE EXISTS (SELECT 1 FROM Ebook eb WHERE eb.author = a AND eb.format = ?1)")
+    public List<Author> fetchAuthorsNoBooksFormatExists(String format);
     
-    @Query("SELECT a FROM Author a JOIN TREAT(a.books as Ebook) eb WHERE eb.title = ?1")
-    public List<Author> fetchAuthorsNoBooksTitleTreat(String title);
+    @Query("SELECT a FROM Author a WHERE EXISTS (SELECT 1 FROM Ebook eb WHERE eb.author = a AND eb.title = ?1)")
+    public List<Author> fetchAuthorsNoBooksTitleExists(String title);
 }
