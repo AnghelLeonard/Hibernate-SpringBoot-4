@@ -1,6 +1,6 @@
--- Drop tables
-DROP SCHEMA public CASCADE;
-CREATE SCHEMA public;
+-- Drop schema
+DROP SCHEMA IF EXISTS "public" CASCADE;
+CREATE SCHEMA "public";
 
 -- Table department_budget
 CREATE TABLE IF NOT EXISTS "department_budget" (

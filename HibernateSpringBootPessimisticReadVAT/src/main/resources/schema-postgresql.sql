@@ -1,6 +1,6 @@
--- Drop tables
-DROP SCHEMA public CASCADE;
-CREATE SCHEMA public;
+-- Drop schema
+DROP SCHEMA IF EXISTS "public" CASCADE;
+CREATE SCHEMA "public";
 
 -- Table tax_rate
 CREATE TABLE IF NOT EXISTS "tax_rate" (

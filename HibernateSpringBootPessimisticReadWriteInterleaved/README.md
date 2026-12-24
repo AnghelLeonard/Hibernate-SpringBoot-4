@@ -1,116 +1,33 @@
----
+# Item 138: How `PESSIMISTIC_READ` and `PESSIMISTIC_WRITE` Work
 
-# 📘 Summary of *Item 21: How to Use Direct Fetching*
-
-## 🎯 Core Idea
-Direct fetching—loading an entity by its ID—is the most efficient way to retrieve a single JPA entity **when you already know the identifier** and **don’t plan to navigate lazy associations** in the current Persistence Context.
-
----
-
-# 🔍 Key Concepts
-
-## 💤 Lazy vs. ⚡ Eager Associations
-- **LAZY** (default for `@OneToMany`, `@ManyToMany`): Not loaded until accessed.
-- **EAGER** (default for `@OneToOne`, `@ManyToOne`): Always loaded with the entity.
-- Direct fetching still respects these defaults, which can cause unnecessary queries if not managed carefully.
-
-**Best practice:**  
-Keep *all* associations LAZY and manually fetch what you need.
-
----
-
-# 🛠️ Ways to Fetch by ID
-
-## 1. **Spring Data `findById()`**
-- Returns `Optional<T>`.
-- Internally uses `EntityManager.find()`.
-- Generates a simple `SELECT ... WHERE id=?`.
-
-## 2. **EntityManager.find()**
-- Injected via `@PersistenceContext`.
-- Same SQL as Spring Data.
-
-## 3. **Hibernate Session.find()**
-- Requires unwrapping the Hibernate `Session`.
-- Same SQL as above.
-
-All three methods behave identically in terms of SQL and caching.
-
----
-
-# 🧠 Hibernate’s Session-Level Repeatable Reads
-Hibernate guarantees that within a single Persistence Context:
-- The **first** fetch loads the entity into the First-Level Cache.
-- **Subsequent** fetches of the same ID return the cached entity.
-- This prevents lost updates and ensures consistent reads.
-
-### Example:
-Calling:
-- `findById(1)`
-- `find(Author.class, 1)`
-- `findViaSession(Author.class, 1)`
-
-…within the same transaction triggers **only one SQL SELECT**.
-
----
-
-# 🧪 Explicit JPQL/SQL Queries Behave Differently
-If you write:
+Pessimistic locking prevents conflicts up front by asking the database to lock rows while a transaction reads or modifies them. Hibernate translates these JPA lock modes into dialect-specific SQL (such as `FOR SHARE` and `FOR UPDATE` / `FOR NO KEY UPDATE` in PostgreSQL).
 
 ```java
-@Query("SELECT a FROM Author a WHERE a.id = ?1")
+@Repository
+@Transactional(readOnly = true)
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+
+    @Override
+    @Lock(LockModeType.PESSIMISTIC_WRITE) // or LockModeType.PESSIMISTIC_READ
+    Optional<Author> findById(Long id);
+}
 ```
 
-Hibernate **still executes the SQL**, even if the entity is already in the Persistence Context.
+## 1. `PESSIMISTIC_READ` (Shared Lock)
+* **How it works:** Multiple transactions can read the same row at the exact same time, while any writer trying to update or delete that row must wait until all readers commit or roll back.
+* **Best for:** Shared lookup rules—like 500 checkouts reading a `TaxRate` row concurrently while blocking an admin from changing the VAT rate mid-calculation.
+* **Warning:** Never use `PESSIMISTIC_READ` if two readers plan to update that same row afterward. Both will hold shared locks and deadlock when trying to upgrade to an exclusive write lock.
 
-But:
-- The returned entity is replaced with the cached one.
-- The fresh database snapshot is ignored.
+## 2. `PESSIMISTIC_WRITE` (Exclusive Lock)
+* **How it works:** Only one transaction can hold the lock. Other writers (and explicit locking readers) wait in line until the lock holder finishes.
+* **Best for:** High-contention mutations where retries are costly—like deducting the last limited-edition sneaker in a flash sale or updating a wallet balance.
 
-So:
-- **Two SELECTs** occur if you call `findById()` and then a JPQL query.
+## 3. Combining Both (`PESSIMISTIC_READ` + `PESSIMISTIC_WRITE`)
 
----
-
-# 🔄 Behavior in Concurrent Transactions
-A detailed example shows:
-- Transaction A loads Author(id=1) → gets “Mark Janel”.
-- Transaction B loads and updates the same author → changes name to “Alicia Tom”.
-- Back in Transaction A:
-  - `findById()` returns “Mark Janel” (cached).
-  - JPQL/SQL entity queries also return “Mark Janel” (snapshot ignored).
-  - **But JPQL/SQL projections** (e.g., `SELECT a.name`) return **fresh DB values** (“Alicia Tom”).
-
-### Why?
-- Entity queries respect Hibernate’s session-level repeatable reads.
-- Projections do **not**; they always hit the database.
+You can mix both lock modes across different tables inside the same transaction. For example, during an employee expense transfer:
+1. **Transaction 1 & Transaction 2** both acquire `PESSIMISTIC_READ` on `department_budget("ENG")` concurrently to check the `$500` transfer limit.
+2. **Transaction 3 (Finance Manager)** tries to acquire `PESSIMISTIC_WRITE` on `department_budget("ENG")` to lower the limit to `$200`, and blocks until both readers finish.
+3. **Transaction 1** acquires `PESSIMISTIC_WRITE` on `employee_wallet("alice")`, while **Transaction 2** waits in line on Alice's wallet—preventing double-spending without blocking unrelated employees.
 
 ---
-
-# 🧩 Isolation Levels Matter
-- Under **READ_COMMITTED**, projections return the latest DB state.
-- Under **REPEATABLE_READ**, projections also return the cached value.
-
-Hibernate’s session-level repeatable reads ≠ database isolation levels.
-
----
-
-# 📦 Loading Multiple Entities by ID
-Options include:
-- `findAllById()`
-- JPQL `IN` queries
-- Spring Data `Specification`
-- Hibernate’s `MultiIdentifierLoadAccess` (supports batching and optional session checks)
-
-All benefit from session-level repeatable reads.
-
----
-
-# 🧭 Practical Recommendations
-- Use `findById()` or `EntityManager.find()` for ID-based fetching.
-- Avoid explicit JPQL/SQL for simple ID lookups.
-- Keep associations LAZY and fetch manually when needed.
-- Use projections only when you *want* the latest DB state.
-- For multiple IDs, prefer `IN` queries or Hibernate batch loaders.
-
----
+<sub>*Generated by AI based on Chapter 14: Understanding Concurrency Control in JPA.*</sub>
