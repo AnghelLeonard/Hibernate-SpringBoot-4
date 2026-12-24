@@ -1,32 +1,12 @@
-# Item 34: How to Fetch DTOs via Blaze-Persistence Entity Views
+# Item 133: How to Write Type-Safe Queries via Hibernate's `SelectionSpecification` and `Restriction` APIs
 
-## Overview
-**Blaze-Persistence** provides **Entity Views**—interfaces annotated with `@EntityView` that act as strongly-typed, projection-backed DTOs capable of fetching both flat attributes and nested collections efficiently without loading entities into the Persistence Context.
+* **Core Idea:** Introduced in Hibernate 7.0, `SelectionSpecification` and `Restriction` provide a clean, type-safe way (using the JPA Metamodel) to add dynamic filters and sorting—even on top of existing HQL/JPQL queries—with much less boilerplate than standard JPA Criteria API.
 
-## Defining Simple & Nested Entity Views
 ```java
-@EntityView(Author.class)
-public interface AuthorBookView {
-    @IdMapping
-    Long getId();
-    String getName();
-    Integer getAge();
-    Set<BookView> getBooks();
-
-    @EntityView(Book.class)
-    interface BookView {
-        @IdMapping
-        Long getId();
-        String getTitle();
-    }
-}
+SelectionSpecification<Book> specification = SelectionSpecification.create(
+        Book.class, 
+        "from Book where publicationDate > :startDate"
+    )
+    .restrict(Restriction.like(Book_.title, criteria.titlePattern()))
+    .sort(Order.asc(Book_.title));
 ```
-
-## Repository Usage
-Extend `EntityViewRepository` to query views just like standard Spring Data repositories:
-```java
-@Repository
-@Transactional(readOnly = true)
-public interface AuthorBookViewRepository extends EntityViewRepository<AuthorBookView, Long> {}
-```
-* **Setup Requirements:** Add `blaze-persistence-integration-spring-data` and `blaze-persistence-integration-hibernate` dependencies, and configure `CriteriaBuilderFactory` and `EntityViewManager` beans with `@EnableBlazeRepositories` and `@EnableEntityViews`.
