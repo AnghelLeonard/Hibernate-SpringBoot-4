@@ -3,7 +3,7 @@
 The single table inheritance (`InheritanceType.SINGLE_TABLE`) is the default JPA strategy. Conforming to this strategy, all the classes in an inheritance hierarchy are represented via a single table in the database (`book`), which includes a discriminator column (`dtype`) so Hibernate can map result sets to the associated subclass instances.
 
 ## Entity Mapping & Memory Optimization
-
+ 
 By default, the discriminator column is `VARCHAR(31)` holding entity names. Changing it to a `SMALLINT` integer discriminator significantly reduces memory footprint (e.g., ~1.14 MB instead of ~3.24 MB across 600,000 rows):
 
 ```java
