@@ -1,1 +1,1 @@
-# Applications for chapters 4 and 5.
+# Applications for chapters 4 and 5 about Hypersistence Utils and Hypersistence Optimizer.
